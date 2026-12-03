@@ -12,6 +12,15 @@ The module is **inert until a server lists it** in `modules:`. The image carries
 
 - The flag is the profile field `io.inblock.agent` (MSC4133) set by the account itself to
   `true`. `1` counts as true too (SQLite stores a JSON true as 1, Postgres as true).
+- **Two or more people (agent_call D8).** An agent is listed only in a chat that holds two or more
+  people: members with membership join or invite whose profile does not carry the flag (a remote
+  member counts as a person). Element drops functional members from a chat's name and count, so a
+  chat of one person and an agent would be shown as "Empty room". Below two people nothing is
+  written (a debug line, no skip line); when a person joins or is invited (the join notification
+  and the spam checker's `user_may_invite`, which never refuses), the flagged members still missing
+  from the list are written, with the same writer and merge rules as below. The start sweep applies
+  the same rule and reports the chats it held back ("N room(s) skipped for fewer than 2 people").
+  A mark already written is not removed when people leave (follow-up).
 - **Join.** When a local flagged account joins a room, it is added to `service_members`. The
   state event is sent **in the name of whoever invited it**: the module walks from the account's
   current join to the membership event it replaced (through joins that are profile changes), and
@@ -55,7 +64,7 @@ is removed again when the flag is off. The homeserver row belongs to aqua-ops (R
 
 ## Synapse internals and the log noise
 
-The module uses six Synapse-internal dependencies, listed at the top of `module.py` and kept
+The module uses eight Synapse-internal dependencies, listed at the top of `module.py` and kept
 there only. They are why the suite is a step of the Synapse bump procedure
 (`patches/synapse/README.md`, rule 4; `synapse-modules/run-tests.sh`, also with `--postgres`).
 
