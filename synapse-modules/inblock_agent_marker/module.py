@@ -13,8 +13,19 @@
 # chats whose `service_members` is not a list, are skipped with one log line (never by
 # picking another member, never by overwriting the list).
 #
+# Only chats that hold TWO OR MORE PEOPLE are marked (agent_call D8). Element drops the
+# functional members from a chat's name and member count, so an unnamed chat of one person
+# and an agent would be shown as "Empty room". "People" are the members with membership join
+# or invite whose profile does not carry the flag (a remote member counts as a person: its
+# profile is not ours to read). A chat below two people stays unmarked, and the mark follows
+# once a second person joins or is invited (the person triggers below). Nothing removes a
+# mark when people leave: that is a follow-up, not part of this rule.
+#
 # Triggers (no timer, no `on_new_event`, see "Why not on_new_event" below):
-#   - a local account joins a room (Synapse's join notification);
+#   - a local account joins a room (Synapse's join notification): a flagged one is marked;
+#     for a person, the flagged members the chat is still missing on the list are marked;
+#   - a person is invited into a room (the spam checker's `user_may_invite`, which only
+#     starts the work and allows the invite): same as a person's join;
 #   - an account's flag goes from unset or false to true (the module marks that account's
 #     existing chats: the on-flag reaction; a profile change that leaves the flag as it
 #     was, such as a new display name, does nothing);
@@ -29,9 +40,10 @@
 # SYNAPSE-INTERNAL DEPENDENCIES. Public ModuleApi calls used: register_third_party_rules_callbacks
 # (on_profile_update only), is_mine, get_room_state, create_and_send_event_into_room,
 # run_db_interaction, run_as_background_process, sleep, delayed_background_call,
-# should_run_background_tasks, get_userinfo_by_id. Everything below can change in any release; the tests are
+# should_run_background_tasks, get_userinfo_by_id; register_spam_checker_callbacks
+# (user_may_invite, federated_user_may_invite). Everything below can change in any release; the tests are
 # a step of the Synapse bump procedure (patches/synapse/README.md, rule 4) and a bump is
-# not merged while they are red. All seven are used in this file only, in the places
+# not merged while they are red. All eight are used in this file only, in the places
 # marked "INTERNAL n":
 #   1. `api._hs.get_datastores().main.get_profile_field(UserID, field)`: the profile
 #      field read (no public call reads a custom field); same call inblock_directory uses.
@@ -50,6 +62,9 @@
 #      id of the state event a state event replaced (set by Synapse's state resolution when
 #      the event is created or received, stored with the event). It is how the inviter is
 #      found: the walk goes from the current join to the event it replaced.
+#   8. SQL on `current_state_events(room_id, type, state_key, event_id)` joined with
+#      `room_memberships(event_id, membership)`: the room's current members, for the count
+#      of people (and, with `local_current_membership`, its flagged local members).
 #
 # WHY NOT on_new_event (spike limit L2). Registering any `on_new_event` callback makes
 # Synapse 1.165.0 log two logcontext WARNINGs about every state event, from its own
@@ -71,8 +86,8 @@ from twisted.internet import defer
 
 from synapse.api.errors import StoreError
 from synapse.event_auth import get_send_level, get_user_power_level
-from synapse.logging.context import make_deferred_yieldable
-from synapse.module_api import ModuleApi
+from synapse.logging.context import PreserveLoggingContext, make_deferred_yieldable
+from synapse.module_api import NOT_SPAM, ModuleApi
 from synapse.module_api.errors import ConfigError, SynapseError
 from synapse.types import UserID
 
@@ -117,9 +132,13 @@ class AgentMarker:
         self._api = api
         self._locks: dict[str, defer.DeferredLock] = {}
         self._skipped: set[tuple[str, str]] = set()  # one log line per chat and agent and process
+        self._few_people = 0  # marks held back for a chat of fewer than two people (the sweep reports it)
         # Accounts known to have the flag set: seeded by the start sweep, kept by profile updates.
         self._flagged: set[str] = set()
         api.register_third_party_rules_callbacks(on_profile_update=self.on_profile_update)
+        api.register_spam_checker_callbacks(
+            user_may_invite=self._user_may_invite, federated_user_may_invite=self._federated_user_may_invite
+        )
         # INTERNAL 6
         api._hs.get_notifier().add_new_join_in_room_callback(self._on_join_announced)
         if api.should_run_background_tasks():
@@ -163,6 +182,19 @@ class AgentMarker:
                 "agent_marker_join", self._after_join, event_id, room_id
             )
 
+    async def _user_may_invite(self, inviter: str, invitee: str, room_id: str) -> Any:
+        # Never refuses: it only starts the work (a person invited may be the chat's second).
+        self._on_invite_announced(room_id, invitee)
+        return NOT_SPAM
+
+    async def _federated_user_may_invite(self, event: Any) -> Any:
+        self._on_invite_announced(event.room_id, event.state_key)
+        return NOT_SPAM
+
+    def _on_invite_announced(self, room_id: str, invitee: str) -> None:
+        if self._api.should_run_background_tasks():
+            self._api.run_as_background_process("agent_marker_invite", self._after_invite, room_id, invitee)
+
     async def on_profile_update(self, user_id: str, _p: Any, _a: bool, deactivation: bool) -> None:
         if deactivation or not self._api.should_run_background_tasks():
             return
@@ -185,9 +217,32 @@ class AgentMarker:
         user_id = await self._wait_for_join(event_id)
         if user_id is None or not self._api.is_mine(user_id):
             return
-        if not await self.is_flagged(user_id):
+        if await self.is_flagged(user_id):
+            await self.mark(room_id, user_id, checked=True, fresh=True)
+        else:
+            await self._people_arrived(room_id)
+
+    async def _after_invite(self, room_id: str, invitee: str) -> None:
+        if not self._flagged or await self.is_flagged(invitee):
             return
-        await self.mark(room_id, user_id, checked=True, fresh=True)
+        # Wait for the invite to be stored: the spam checker runs before the event exists.
+        waited, step = 0.0, 0.05
+        while await self._membership_of(room_id, invitee) != "invite":
+            if waited >= self._cfg.join_wait_seconds:
+                logger.debug("agent_marker: invite of %s to %s was not stored in time", invitee, room_id)
+                return
+            await self._api.sleep(step)
+            waited += step
+            step = min(step * 2, 2.0)
+        await self._people_arrived(room_id)
+
+    async def _people_arrived(self, room_id: str) -> None:
+        """A person joined or was invited: write the entries the chat is missing, if it now holds two."""
+        for agent in await self._flagged_joined(room_id):
+            try:
+                await self.mark(room_id, agent, checked=True)
+            except Exception:
+                logger.exception("agent_marker: marking %s in %s failed", agent, room_id)
 
     async def _wait_for_join(self, event_id: str) -> str | None:
         waited, step = 0.0, 0.05
@@ -224,6 +279,61 @@ class AgentMarker:
             return (row[0], row[1], row[2]) if row else None
 
         return await self._api.run_db_interaction("agent_marker_event", txn)
+
+    async def _membership_of(self, room_id: str, user_id: str) -> str | None:
+        def txn(t: Any) -> str | None:
+            # INTERNAL 8
+            t.execute(
+                "SELECT m.membership FROM current_state_events c JOIN room_memberships m ON m.event_id = c.event_id"
+                " WHERE c.room_id = ? AND c.type = 'm.room.member' AND c.state_key = ?",
+                (room_id, user_id),
+            )
+            row = t.fetchone()
+            return row[0] if row else None
+
+        return await self._api.run_db_interaction("agent_marker_membership", txn)
+
+    async def _flagged_joined(self, room_id: str) -> list[str]:
+        """The joined local members of the room that are known to be flagged (the seeded set)."""
+        flagged = sorted(self._flagged)
+        if not flagged:
+            return []
+
+        def txn(t: Any) -> list[str]:
+            # INTERNAL 5
+            out: list[str] = []
+            for i in range(0, len(flagged), 500):
+                chunk = flagged[i : i + 500]
+                t.execute(
+                    "SELECT user_id FROM local_current_membership WHERE room_id = ? AND membership = 'join'"
+                    " AND user_id IN (%s)" % ",".join("?" * len(chunk)),
+                    (room_id, *chunk),
+                )
+                out.extend(r[0] for r in t.fetchall())
+            return out
+
+        return await self._api.run_db_interaction("agent_marker_flagged_in_room", txn)
+
+    async def holds_two_people(self, room_id: str) -> bool:
+        """True when at least two members (join or invite) are not flagged accounts (D8)."""
+
+        def txn(t: Any) -> list[str]:
+            # INTERNAL 8
+            t.execute(
+                "SELECT c.state_key FROM current_state_events c JOIN room_memberships m ON m.event_id = c.event_id"
+                " WHERE c.room_id = ? AND c.type = 'm.room.member' AND m.membership IN ('join', 'invite')",
+                (room_id,),
+            )
+            return [r[0] for r in t.fetchall()]
+
+        people = 0
+        for uid in await self._api.run_db_interaction("agent_marker_people", txn):
+            if uid in self._flagged or (self._api.is_mine(uid) and await self.is_flagged(uid)):
+                continue
+            people += 1
+            if people >= 2:
+                return True
+        return False
 
     async def _current_membership_event(self, room_id: str, user_id: str) -> tuple[str, str] | None:
         def txn(t: Any) -> tuple[str, str] | None:
@@ -306,11 +416,15 @@ class AgentMarker:
 
     async def sweep(self) -> None:
         wrote = 0
+        few_before = self._few_people
         accounts = await self.flagged_accounts()
         self._flagged.update(accounts)
         for uid in accounts:
             wrote += await self._sweep_user_safely(uid, checked=True, log=False)
-        logger.info("agent_marker: sweep done, %d room(s) written", wrote)
+        logger.info(
+            "agent_marker: sweep done, %d room(s) written, %d room(s) skipped for fewer than 2 people",
+            wrote, self._few_people - few_before,
+        )
 
     async def _sweep_user_safely(self, user_id: str, checked: bool = False, log: bool = True) -> int:
         try:
@@ -346,7 +460,10 @@ class AgentMarker:
         try:
             return await self._mark_locked(room_id, agent, fresh)
         finally:
-            lock.release()
+            # Releasing runs the next waiter's code in this call: under the sentinel context, so
+            # that its own logcontext is restored on its side and ours is left as it was.
+            with PreserveLoggingContext():
+                lock.release()
             if not lock.locked and not lock.waiting:
                 self._locks.pop(room_id, None)
 
@@ -380,6 +497,11 @@ class AgentMarker:
             return False
         me = state.get(("m.room.member", agent))
         if me is None or me.membership != "join":
+            return False
+        if not await self.holds_two_people(room_id):
+            # Not a skip line: the mark follows when a second person joins or is invited (D8).
+            self._few_people += 1
+            logger.debug("agent_marker: %s in %s waits for a second person", agent, room_id)
             return False
         sender = await self.inviter_of(room_id, agent)
         create = state.get(("m.room.create", ""))
