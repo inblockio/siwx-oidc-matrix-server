@@ -329,7 +329,7 @@ It is gated by `io.inblock.room_retention` and by the two gates of entry 14.
 `packages/shared-components` (the room list item view), so the `patch-tests` stage rebuilds that package's `dist/` as for 14.
 It is gated by `io.inblock.room_retention`.
 **17 is applied after 16**, last of the Element Web patches: it changes `RoomViewStore.tsx` and `settings/Settings.tsx`
-(both also changed by entry 14, in other places), `VoiceUserSettingsTab.tsx` (no other entry) and `en_EN.json` (the `settings|voip`
+(both also changed by entry 14, in other places), `VoiceUserSettingsTab.tsx` (no other entry) and `client-views/ClientViewGate.tsx` (added by entry 14), `en_EN.json` (the `settings|voip`
 and `voip` groups, next to keys of 1, 3-8, 11 and 13-16), and adds files only it uses. It changes no `packages/shared-components` file.
 It is gated by `io.inblock.aqua_meet`.
 
@@ -2473,29 +2473,36 @@ It is gated by `io.inblock.aqua_meet`.
 ### 17. `calls-open-in-aqua-meet.patch` - FEATURE, local (owner's ruling 2026-12-08, not an upstream defect; carry while aqua-meet is where calls from Element open)
 
 - **What:** a per-user setting "Calls open in" and, with it on "aqua-meet", one intercept that sends a call click to the
-  aqua-meet portal instead of starting Element's call. 10 files, 954 lines, all under `apps/web/src`:
+  aqua-meet portal instead of starting Element's call. 12 files, 1175 lines added and 2 changed, all under `apps/web/src`:
   1. **The intercept** (`stores/RoomViewStore.tsx`, 10 lines with its import, at the top of `viewRoom`). Every place that starts or joins an
      Element call ends in `ViewRoom` with `view_call: true`: the room header's call button (`placeCall`), the header Join
      (same click handlers), the incoming call toast's Join and Expand (`IncomingCallToast`), and the timeline call tile's
      Join (`CallEvent`). `viewRoom` asks `openCallInAquaMeet(room)` first; when it answers true the payload goes on with
      `view_call: false`, so Element neither creates nor starts a call, stays on the room's timeline, and the toast still
      dismisses (it listens to the original action).
-  2. **`utils/AquaMeetCall.ts` (new).** `openCallInAquaMeet(room)` answers false, touching nothing, when the config key is
-     absent (`utils/AquaMeetConfig.ts`), when the setting is not "aqua-meet", in a video room (`isVideoRoom`: the room's main
-     view is the call, so it keeps Element's call), or when this device already runs the room's Element call (a call object
-     that is `presented` or connected: its maximise and minimise clicks stay Element's). Otherwise it opens the window. It does not
-     look at encryption or at the room's server: in an unencrypted room or a room of another server the click opens aqua-meet,
-     which refuses there (wanted, PLAN-MVP section 4). The window: ONE window named `aqua-meet-call`, address
-     `<aqua-meet origin>/r/<room id>?from=element` (the portal's entry: microphone on, camera off, chat closed). The handle is
-     kept; a click on the room the window already shows only calls `focus()` (a `window.open` with the same name and address
-     would navigate and so reload the portal: a leave and a rejoin); a click on another room points the same window at that room
-     (`location.href`, allowed across origins); a closed window is opened again. After a reload of Element the handle is gone:
-     `window.open("", "aqua-meet-call")` returns the window of that name without navigating it, a blank (readable) one is new,
-     one that holds the portal throws on `location.href`, and the room it shows is read from `sessionStorage`
-     (`io.inblock.aqua_meet_call_room`); with no note the window is pointed at the room (one reload). A blocked window (no
-     user activation, a pop-up blocker refusing the blank window and then the address) shows an error dialog
-     (`voip|aqua_meet_blocked_*`) and does not start Element's call. Where only the blank window is refused (Element Desktop,
-     which opens an address in the system browser) the address itself is opened: a browser tab per click, no handle.
+  2. **`utils/AquaMeetCall.ts` (new).** `wouldOpenCallInAquaMeet(room)` is the one pure question "does this click go to aqua-meet?":
+     false, touching nothing, when the config key is absent (`utils/AquaMeetConfig.ts`), when the setting is not "aqua-meet", for a
+     room Element does not know, in a video room (`isVideoRoom`: the room's main view is the call, so it keeps Element's call), or
+     when this device already runs the room's Element call (a call object that is `presented` or connected: its maximise and
+     minimise clicks stay Element's). `openCallInAquaMeet(room)` asks it and then opens the window. Neither looks at encryption or at
+     the room's server: in an unencrypted room or a room of another server the click opens aqua-meet, which refuses there (wanted,
+     PLAN-MVP section 4). The window: ONE window named `aqua-meet-call`, address `<aqua-meet origin>/r/<room id>#from=element&t=<time>`
+     (the portal's entry: microphone on, camera off, chat closed; the flag is in the FRAGMENT). The handle is kept, and the opener
+     of the window is set to null as soon as it is opened or found (the portal sends that window to the issuer's sign-in page, and a
+     page there must not reach `opener.location`; Element does the same for its own popup in `MatrixChat.tsx`; a window that holds the
+     portal is cross-origin and refuses the assignment, it was cut when it was opened). Element knows the room it last sent the window to,
+     not where the window is now, and cannot read its address, so EVERY click assigns the room's address again with a changed `t`:
+     a window that is on that page takes a fragment-only change without a reload (the call goes on, no second presence; the
+     portal's router ignores such a change, `isFromElementNudge`), and a window that has gone to another page (the portal's "My
+     meetings") loads the room's call. A `window.open` with the same name and address would reload the portal. A click on another
+     room points the same window at that room; a closed window is opened again. After a reload of Element the handle is gone:
+     `window.open("", "aqua-meet-call")` returns the window of that name without navigating it, a blank (readable) one is new, one
+     that holds the portal throws on `location.href`, and the room it shows is read from `sessionStorage`
+     (`io.inblock.aqua_meet_call_room`); with no note the window is pointed at the room (one reload). A blocked window (no user
+     activation, a pop-up blocker refusing the blank window and then the address) shows an error dialog (`voip|aqua_meet_blocked_*`)
+     and does not start Element's call. Element Desktop denies every `window.open` and opens an address in the system browser, so
+     both calls return null there: the click opens a browser tab (no handle, a tab per click) but is reported as blocked and the dialog
+     shows (out of scope: Element Desktop polish, N4).
   3. **`utils/AquaMeetConfig.ts` (new, pure).** `io.inblock.aqua_meet.url` to its origin (http or https only, else the hook is
      off); the setting name `InBlock.callsOpenIn`, its values `aqua-meet` and `element-call`.
   4. **The setting** (`settings/Settings.tsx`): `InBlock.callsOpenIn`, levels device, account and config (`LEVELS_ACCOUNT_SETTINGS`;
@@ -2504,7 +2511,12 @@ It is gated by `io.inblock.aqua_meet`.
      the tab of the other call settings): a section "Calls" with a select labelled "Calls open in" (options "aqua-meet",
      "Element call") and one line of help. It renders nothing without the config key. The intercept reads the setting at each
      click, so a change is effective at the next click with no reload of Element.
-  5. **Strings** (`en_EN.json`): `settings|voip|calls_*` (5) and `voip|aqua_meet_blocked_*` (2), sorted as `pnpm i18n:sort` writes them.
+  5. **The Rocket.Chat face** (`client-views/ClientViewGate.tsx`, 9 lines; the file is entry 14's): the dispatcher broadcasts the
+     original payload, so `needsStockUi` saw `view_call: true` and handed the room to stock Element although the click went to
+     aqua-meet. It now asks `wouldOpenCallInAquaMeet` for the room (`MatrixClientPeg.get()?.getRoom`), the same question
+     `viewRoom` asks, and the face stays. Every other hand-over (video rooms, an answered legacy call, a clicked notification) is
+     unchanged.
+  6. **Strings** (`en_EN.json`): `settings|voip|calls_*` (5) and `voip|aqua_meet_blocked_*` (2), sorted as `pnpm i18n:sort` writes them.
 - **Gating:** see the paragraph "Entry 17 is gated by" above. Without the key, no code path of this entry changes anything:
   `openCallInAquaMeet` returns before it reads the setting, and the tab renders no row. Stock `RoomViewStore.test.ts` (44) and
   `VoiceUserSettingsTab.test.tsx` (6) pass unchanged.
@@ -2523,7 +2535,7 @@ It is gated by `io.inblock.aqua_meet`.
   0 occurrences (`git grep -F` over the tag commit `7001d81efc` and over the tree with entries 1-16 applied); **candidate:**
   the patch adds it. Unproven on a built webapp until the Dockerfile's marker loop runs in CI.
 - **Order:** after entry 16, last of the Element Web patches. Proved 2026-12-08: on a fresh clone of `v1.12.35` the 17 Element Web
-  patches apply in the Dockerfile's order with `git apply`, and the resulting tree (git tree `f186f87253`) is the authoring tree.
+  patches apply in the Dockerfile's order with `git apply`, and the resulting tree (git tree `fd2e6fa21b`) is the authoring tree.
   It shares `RoomViewStore.tsx` and `settings/Settings.tsx` with entry 14 (other places) and `en_EN.json` with entries 1, 3-8, 11, 13-16
   (its two groups, `settings|voip` and `voip`, are changed by no other entry, so a rebase of one of them needs only a context port).
   `VoiceUserSettingsTab.tsx` and the new files are changed by no other entry.
@@ -2536,26 +2548,28 @@ It is gated by `io.inblock.aqua_meet`.
 - **Known limits (the first four are the owner's: PLAN-MVP section 4, backlog):** Element keeps offering "Join" for a call the
   person is in through aqua-meet; "in call" is not shown for it; Element Desktop opens a browser tab per click and keeps no handle,
   so every click there is a new tab; Firefox and Safari may ignore `focus()`. The portal's own one-window lock (aqua-meet issue 26)
-  is out. With the Rocket.Chat face on (entry 14), `ClientViewGate` still sees the original `view_call` and hands the room to stock
-  Element as it does for a built-in call, while the call itself opens in aqua-meet: not tested. The window is brought forward, not
-  asserted in a headless browser. A voice-only call starts in aqua-meet with the camera off like every other: the portal has no
-  voice mode. The room a window shows is known to Element only from its own clicks: a window the person navigated elsewhere is still
-  taken for the last room and only brought forward.
+  is out. A window that stays on the room's page after the person left the call there (the portal's "left" screen with Rejoin) is only
+  brought forward: the fragment change does not rejoin. The window is brought forward, not asserted in a headless browser. A voice-only call starts in aqua-meet with the camera off like every other: the portal has no
+  voice mode.
 - **Coverage:** vitest, run by the `patch-tests` stage on every pull request (the file list comes from the patch's `+++ b/` paths),
-  42 tests, none edits a stock test file: `utils/AquaMeetCall.test.ts` (28: the config parser, the address, the window handle
-  across first click, second click, another room, a closed window, a reload of Element, a blocked window, a refused blank window,
-  and the decision:
-  starting value, config absent, video room, running call, unencrypted or foreign room, flipping the setting at each click),
-  `stores/RoomViewStore.aquaMeet.test.ts` (9: the real store with the dispatcher: no `ElementCall.create` and the room stays
-  on the timeline, two more clicks only focus, Element call, no config key, a video room, a running call, a plain room view, the
-  setting flipped between clicks; three of the nine fail with the intercept removed, the others state that stock behaviour is
-  unchanged), `components/views/settings/tabs/user/VoiceUserSettingsTab.aquaMeet.test.tsx` (5: row absent without the key and
-  with an unusable address, shown and starting on "Element call", the choice written at the account level, the stored value
-  shown). **Coverage (rule 2):** Playwright leg in siwx-oidc, `e2e/element/ew-calls-open-in-aqua-meet.spec.mjs` (EW-AM1, `@ew-p17`:
-  the setting and its starting value, one window with the right address and name, a second click without a new window, a second
-  request or a reload, Element call again, a video room; the aqua-meet origin is answered with a stub), skipped without
-  `EW_AM_USER_DIR`; not run before the dev deploy. Not covered by either: the window coming to the front, and the ring toast and
-  timeline tile as clicks (they end in the same handler; the store tests drive it).
+  50 tests, none edits a stock test file: `utils/AquaMeetCall.test.ts` (31: the config parser, the address with its fragment flag,
+  the window handle across first click, second click, another room, a closed window, a reload of Element, a blocked window, the
+  opener cut on a window opened or found, a second click that re-assigns the same page with a changed fragment only (also within
+  one millisecond), and the decision: starting value, config absent, video room, running call, unencrypted or foreign room,
+  flipping the setting at each click, `wouldOpenCallInAquaMeet` opening nothing), `stores/RoomViewStore.aquaMeet.test.ts` (9: the
+  real store with the dispatcher: no `ElementCall.create` and the room stays on the timeline, two more clicks only focus and
+  change the fragment, Element call, no config key, a video room, a running call, a plain room view, the setting flipped between
+  clicks), `client-views/ClientViewGate.aquaMeet.test.ts` (5: a call click that opens aqua-meet leaves the face where it is; Element
+  call, no config key, a video room, a running call, an unknown room and the other hand-overs are unchanged),
+  `components/views/settings/tabs/user/VoiceUserSettingsTab.aquaMeet.test.tsx` (5: row absent without the key and with an unusable
+  address, shown and starting on "Element call", the choice written at the account level, the stored value shown). Written red
+  first for the PR 106 review fixes (opener, fragment, face). **Coverage (rule 2):** Playwright leg in siwx-oidc,
+  `e2e/element/ew-calls-open-in-aqua-meet.spec.mjs` (EW-AM1, `@ew-p17`: the setting and its starting value, one window with the right
+  address (`#from=element&t=<time>`), name and no link back (`window.opener` null), a second click without a new window, a second
+  request or a reload and with only the fragment changed, a window that left the room's page loading the call again, Element call
+  again, a video room; the aqua-meet origin is answered with a stub), skipped without `EW_AM_USER_DIR`; not run before the dev
+  deploy. Not covered by either: the window coming to the front, and the ring toast and timeline tile as clicks (they end in the
+  same handler; the store tests drive it).
 
 ### 18. `0180-bt-audio-output.patch` - UPSTREAM DEFECT, our own fix (deliberately not filed; carry until upstream fixes it)
 

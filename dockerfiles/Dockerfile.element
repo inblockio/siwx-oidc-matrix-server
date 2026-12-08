@@ -320,7 +320,7 @@ RUN git apply --verbose /tmp/ew-room-retention-indicator.patch
 # Entry 17: calls-open-in-aqua-meet. With the per-user setting "Calls open in" on aqua-meet, a call click
 # (call button, header Join, ring toast, timeline tile) opens the room's call in the aqua-meet window instead of
 # starting Element's call. Gated by the config key io.inblock.aqua_meet. Changes RoomViewStore.tsx and Settings.tsx
-# (both also changed by entry 14, in other places), VoiceUserSettingsTab.tsx (only this entry) and en_EN.json
+# (both also changed by entry 14, in other places), ClientViewGate.tsx (added by entry 14), VoiceUserSettingsTab.tsx (only this entry) and en_EN.json
 # (settings|voip and voip, next to the keys of 1, 3-8, 11, 13-16), so it applies after 16. See
 # patches/element-web/README.md, entry 17.
 COPY patches/element-web/calls-open-in-aqua-meet.patch /tmp/ew-calls-open-in-aqua-meet.patch
@@ -346,7 +346,7 @@ RUN set -e; \
     pkgdir="$(dirname "$(realpath "$pkgjson")")"; \
     got="$(node -p "require('$pkgdir/package.json').version")"; \
     if [ "$got" != "${ELEMENT_CALL_STOCK_VERSION}" ]; then \
-      echo "FATAL: Element Web installs @element-hq/element-call-embedded $got, this build replaces ${ELEMENT_CALL_STOCK_VERSION}. Rebase the element-call stage onto the new Element Call release (patches/element-web/README.md, entries 17 to 19)." >&2; \
+      echo "FATAL: Element Web installs @element-hq/element-call-embedded $got, this build replaces ${ELEMENT_CALL_STOCK_VERSION}. Rebase the element-call stage onto the new Element Call release (patches/element-web/README.md, entries 18 to 20)." >&2; \
       exit 1; \
     fi; \
     test -d "$pkgdir/dist"; \

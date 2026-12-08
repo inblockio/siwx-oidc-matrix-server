@@ -1,3 +1,128 @@
+diff --git a/apps/web/src/client-views/ClientViewGate.aquaMeet.test.ts b/apps/web/src/client-views/ClientViewGate.aquaMeet.test.ts
+new file mode 100644
+index 0000000..59a2f3c
+--- /dev/null
++++ b/apps/web/src/client-views/ClientViewGate.aquaMeet.test.ts
+@@ -0,0 +1,92 @@
++/*
++Copyright 2026 inblock.io
++
++SPDX-License-Identifier: AGPL-3.0-only OR GPL-3.0-only OR LicenseRef-Element-Commercial
++Please see LICENSE files in the repository root for full details.
++*/
++
++// @vitest-environment happy-dom
++
++import { type Room } from "matrix-js-sdk/src/matrix";
++import { vi, describe, it, expect, beforeEach, afterEach } from "vitest";
++
++import { needsStockUi } from "./ClientViewGate";
++import { Action } from "../dispatcher/actions";
++import SettingsStore from "../settings/SettingsStore";
++import SdkConfig from "../SdkConfig";
++import { MatrixClientPeg } from "../MatrixClientPeg";
++import { CallStore } from "../stores/CallStore";
++import { CALLS_OPEN_IN_AQUA_MEET, CALLS_OPEN_IN_ELEMENT_CALL, CALLS_OPEN_IN_SETTING } from "../utils/AquaMeetConfig";
++
++vi.mock("../stores/CallStore", () => ({ CallStore: { instance: { getCall: vi.fn() } } }));
++
++const ROOM_ID = "!room:server.org";
++const callClick = { action: Action.ViewRoom, room_id: ROOM_ID, view_call: true, metricsTrigger: undefined };
++
++// The aqua-meet hook (registry entry 17) in the Rocket.Chat face (entry 14): the dispatcher broadcasts the original
++// payload, so the gate must ask the same question RoomViewStore does before it hands the room to stock Element.
++describe("ClientViewGate.needsStockUi and Calls open in aqua-meet", () => {
++    let video: boolean;
++
++    const setting = (value: string): void => {
++        vi.spyOn(SettingsStore, "getValue").mockImplementation((name) =>
++            name === CALLS_OPEN_IN_SETTING ? value : null,
++        );
++    };
++
++    beforeEach(() => {
++        video = false;
++        const room = { roomId: ROOM_ID, isElementVideoRoom: () => video, isCallRoom: () => false } as unknown as Room;
++        vi.spyOn(MatrixClientPeg, "get").mockReturnValue({
++            getRoom: (id: string) => (id === ROOM_ID ? room : null),
++        } as never);
++        vi.mocked(CallStore.instance.getCall).mockReset().mockReturnValue(null);
++        SdkConfig.put({ "io.inblock.aqua_meet": { url: "https://meet.example.org" } } as Parameters<
++            typeof SdkConfig.put
++        >[0]);
++    });
++
++    afterEach(() => {
++        SdkConfig.reset();
++        vi.restoreAllMocks();
++    });
++
++    it("a call click that opens aqua-meet leaves the face where it is", () => {
++        setting(CALLS_OPEN_IN_AQUA_MEET);
++        expect(needsStockUi(callClick)).toBe(false);
++    });
++
++    it("a call click that starts Element's call still hands the room to stock Element", () => {
++        setting(CALLS_OPEN_IN_ELEMENT_CALL);
++        expect(needsStockUi(callClick)).toBe(true);
++    });
++
++    it("so does a call click with the setting on aqua-meet but no config key", () => {
++        setting(CALLS_OPEN_IN_AQUA_MEET);
++        SdkConfig.reset();
++        expect(needsStockUi(callClick)).toBe(true);
++    });
++
++    it("so does a video room, a call this device runs and a room Element does not know", () => {
++        setting(CALLS_OPEN_IN_AQUA_MEET);
++        video = true;
++        expect(needsStockUi(callClick)).toBe(true);
++        video = false;
++        vi.mocked(CallStore.instance.getCall).mockReturnValue({
++            presented: true,
++            connectionState: "disconnected",
++        } as never);
++        expect(needsStockUi(callClick)).toBe(true);
++        vi.mocked(CallStore.instance.getCall).mockReturnValue(null);
++        expect(needsStockUi({ ...callClick, room_id: "!unknown:server.org" })).toBe(true);
++        expect(needsStockUi({ ...callClick, room_id: undefined })).toBe(true);
++    });
++
++    it("the other hand-overs are unchanged: an answered legacy call, a clicked notification, a plain room view", () => {
++        setting(CALLS_OPEN_IN_AQUA_MEET);
++        expect(needsStockUi({ action: Action.ViewRoom, room_id: ROOM_ID, metricsTrigger: "WebAcceptCall" })).toBe(true);
++        expect(needsStockUi({ action: Action.ViewRoom, room_id: ROOM_ID, metricsTrigger: "Notification" })).toBe(true);
++        expect(needsStockUi({ action: Action.ViewRoom, room_id: ROOM_ID, metricsTrigger: undefined })).toBe(false);
++        expect(needsStockUi({ action: Action.ViewHomePage })).toBe(false);
++    });
++});
+diff --git a/apps/web/src/client-views/ClientViewGate.tsx b/apps/web/src/client-views/ClientViewGate.tsx
+index 10666aa..7487be0 100644
+--- a/apps/web/src/client-views/ClientViewGate.tsx
++++ b/apps/web/src/client-views/ClientViewGate.tsx
+@@ -25,6 +25,8 @@ import NonUrgentToastContainer from "../components/structures/NonUrgentToastCont
+ import { PipContainer } from "../components/structures/PipContainer";
+ import { MatrixClientContextProvider } from "../components/structures/MatrixClientContextProvider";
+ import AudioFeedArrayForLegacyCall from "../components/views/voip/AudioFeedArrayForLegacyCall";
++import { MatrixClientPeg } from "../MatrixClientPeg";
++import { wouldOpenCallInAquaMeet } from "../utils/AquaMeetCall";
+ import { getActiveClientView, isHandedOver, selectClientView, setHandedOver, watchHandOver } from "./registry";
+ import { ViewModelBridge } from "./ViewModelBridge";
+ import { HostReactionPicker } from "./ReactionPickerOverlay";
+@@ -49,8 +51,11 @@ const HAND_OVER_TRIGGERS = new Set<ViewRoomPayload["metricsTrigger"]>(["WebAccep
+  */
+ export function needsStockUi(payload: ActionPayload): boolean {
+     if (payload.action !== Action.ViewRoom) return false;
+-    const { view_call: viewCall, metricsTrigger } = payload as ViewRoomPayload;
+-    return !!viewCall || HAND_OVER_TRIGGERS.has(metricsTrigger);
++    const { view_call: viewCall, metricsTrigger, room_id: roomId } = payload as ViewRoomPayload;
++    // inblock.io (registry entry 17): a call click that RoomViewStore sends to aqua-meet shows no call view in Element,
++    // so the face stays. The dispatcher broadcasts the original payload, hence the same question is asked here.
++    const callInElement = !!viewCall && !(roomId && wouldOpenCallInAquaMeet(MatrixClientPeg.get()?.getRoom(roomId)));
++    return callInElement || HAND_OVER_TRIGGERS.has(metricsTrigger);
+ }
+ 
+ /** The calls whose remote audio LoggedInView plays; a kit replaces that tree, so the host plays them here. */
 diff --git a/apps/web/src/components/views/settings/CallsOpenInSection.tsx b/apps/web/src/components/views/settings/CallsOpenInSection.tsx
 new file mode 100644
 index 0000000..7465bb8
@@ -246,10 +371,10 @@ index f05c106..335d615 100644
          displayName: _td("settings|voip|allow_p2p"),
 diff --git a/apps/web/src/stores/RoomViewStore.aquaMeet.test.ts b/apps/web/src/stores/RoomViewStore.aquaMeet.test.ts
 new file mode 100644
-index 0000000..7210aac
+index 0000000..5f2f8a6
 --- /dev/null
 +++ b/apps/web/src/stores/RoomViewStore.aquaMeet.test.ts
-@@ -0,0 +1,290 @@
+@@ -0,0 +1,294 @@
 +/*
 +Copyright 2026 inblock.io
 +
@@ -300,6 +425,8 @@ index 0000000..7210aac
 +vi.mock("./widgets/WidgetLayoutStore");
 +
 +const BASE = "https://meet.example.org";
++/** An address without its fragment: what a reload of the aqua-meet window depends on. */
++const pageOf = (url: string): string => url.split("#")[0];
 +
 +// The aqua-meet hook (registry entry 17): the one intercept of a call click is in RoomViewStore.viewRoom.
 +describe("RoomViewStore, Calls open in aqua-meet", () => {
@@ -447,7 +574,7 @@ index 0000000..7210aac
 +
 +        await clickCall();
 +
-+        expect(navigated).toEqual([aquaMeetRoomUrl(BASE, roomId)]);
++        expect(navigated.map(pageOf)).toEqual([pageOf(aquaMeetRoomUrl(BASE, roomId))]);
 +        expect(create).not.toHaveBeenCalled();
 +        expect(call.start).not.toHaveBeenCalled();
 +        expect(call.presented).toBe(false);
@@ -456,7 +583,7 @@ index 0000000..7210aac
 +        expect(roomViewStore.isViewingCall()).toBe(false);
 +    });
 +
-+    it("a second click brings the window forward without navigating it again", async () => {
++    it("a second click brings the window forward and only changes its fragment: no reload, no second window", async () => {
 +        setting(CALLS_OPEN_IN_AQUA_MEET);
 +
 +        await clickCall();
@@ -464,7 +591,9 @@ index 0000000..7210aac
 +        await clickCall();
 +
 +        expect(open).toHaveBeenCalledTimes(1);
-+        expect(navigated).toHaveLength(1);
++        // the same page three times (a different path or query would reload it), the fragment never the same twice
++        expect(navigated.map(pageOf)).toEqual(Array(3).fill(pageOf(aquaMeetRoomUrl(BASE, roomId))));
++        expect(new Set(navigated.map((u) => u.split("#")[1])).size).toBe(3);
 +        expect(focus).toHaveBeenCalledTimes(3);
 +        expect(create).not.toHaveBeenCalled();
 +    });
@@ -536,7 +665,7 @@ index 0000000..7210aac
 +        setting(CALLS_OPEN_IN_ELEMENT_CALL);
 +        await clickCall(roomId2);
 +
-+        expect(navigated).toEqual([aquaMeetRoomUrl(BASE, roomId)]);
++        expect(navigated.map(pageOf)).toEqual([pageOf(aquaMeetRoomUrl(BASE, roomId))]);
 +        expect(create).toHaveBeenCalledTimes(1);
 +    });
 +});
@@ -570,10 +699,10 @@ index 5355fd5..5aee122 100644
  
 diff --git a/apps/web/src/utils/AquaMeetCall.test.ts b/apps/web/src/utils/AquaMeetCall.test.ts
 new file mode 100644
-index 0000000..da12b63
+index 0000000..146d98e
 --- /dev/null
 +++ b/apps/web/src/utils/AquaMeetCall.test.ts
-@@ -0,0 +1,300 @@
+@@ -0,0 +1,378 @@
 +/*
 +Copyright 2026 inblock.io
 +
@@ -597,6 +726,7 @@ index 0000000..da12b63
 +    forgetAquaMeetWindow,
 +    openAquaMeetCall,
 +    openCallInAquaMeet,
++    wouldOpenCallInAquaMeet,
 +} from "./AquaMeetCall";
 +import {
 +    CALLS_OPEN_IN_AQUA_MEET,
@@ -615,10 +745,19 @@ index 0000000..da12b63
 +/** A stand-in for the window `window.open` returns: blank (readable) or holding the portal (cross-origin: href throws). */
 +function fakeWindow(kind: "blank" | "portal"): Window & { navigated: string[]; focus: ReturnType<typeof vi.fn> } {
 +    const navigated: string[] = [];
++    let opener: unknown = { the: "Element tab" };
 +    const win = {
 +        closed: false,
 +        navigated,
 +        focus: vi.fn(),
++        // a window that holds the portal is cross-origin: `opener` cannot be set from here (it was cut when we opened it)
++        get opener(): unknown {
++            return opener;
++        },
++        set opener(value: unknown) {
++            if (kind === "portal") throw new DOMException("Blocked a frame", "SecurityError");
++            opener = value;
++        },
 +        location: {
 +            get href(): string {
 +                if (kind === "portal") throw new DOMException("Blocked a frame", "SecurityError");
@@ -631,6 +770,15 @@ index 0000000..da12b63
 +    };
 +    return win as unknown as Window & { navigated: string[]; focus: ReturnType<typeof vi.fn> };
 +}
++
++/** An address cut into what a reload depends on (origin, path, query) and the fragment, which a second click may change. */
++const split = (url: string): { page: string; hash: string } => {
++    const u = new URL(url);
++    return { page: u.origin + u.pathname + u.search, hash: u.hash };
++};
++const pageOf = (roomId: string): string => `${BASE}/r/${encodeURIComponent(roomId)}`;
++/** The addresses a window was sent to, each cut to its page: a changed fragment alone never reloads it. */
++const pages = (urls: string[]): string[] => urls.map((u) => split(u).page);
 +
 +const roomOf = (roomId: string, video = false): Room =>
 +    ({
@@ -663,8 +811,11 @@ index 0000000..da12b63
 +        expect(aquaMeetBaseUrlFrom(config)).toBeNull();
 +    });
 +
-+    it("builds the portal's entry from Element for a room", () => {
-+        expect(aquaMeetRoomUrl(BASE, ROOM_ID)).toBe("https://meet.example.org/r/!room%3Aserver.org?from=element");
++    it("builds the portal's entry from Element for a room: the flag is in the fragment, the query stays empty", () => {
++        expect(aquaMeetRoomUrl(BASE, ROOM_ID)).toBe("https://meet.example.org/r/!room%3Aserver.org#from=element");
++        expect(aquaMeetRoomUrl(BASE, ROOM_ID, 7)).toBe(
++            "https://meet.example.org/r/!room%3Aserver.org#from=element&t=7",
++        );
 +    });
 +});
 +
@@ -689,11 +840,37 @@ index 0000000..da12b63
 +
 +        expect(open).toHaveBeenCalledWith("", AQUA_MEET_WINDOW_NAME);
 +        expect(AQUA_MEET_WINDOW_NAME).toBe("aqua-meet-call");
-+        expect(win.navigated).toEqual([aquaMeetRoomUrl(BASE, ROOM_ID)]);
++        expect(pages(win.navigated)).toEqual([pageOf(ROOM_ID)]);
++        expect(split(win.navigated[0]).hash).toMatch(/^#from=element&t=\d+$/);
 +        expect(win.focus).toHaveBeenCalledTimes(1);
 +    });
 +
-+    it("a second click on the same room only brings the window forward: no reload, no second window", () => {
++    it("cuts the window's link back to the Element tab, a window it finds and one it opens", () => {
++        const win = fakeWindow("blank");
++        open.mockReturnValue(win);
++        expect(win.opener).not.toBeNull();
++
++        openAquaMeetCall(BASE, ROOM_ID);
++
++        expect(win.opener).toBeNull();
++    });
++
++    it("cuts the link back on a window found by name too (a window that refuses it was cut when opened)", () => {
++        open.mockReturnValueOnce(fakeWindow("blank"));
++        openAquaMeetCall(BASE, ROOM_ID);
++        forgetAquaMeetWindow(); // Element reloaded
++        const existing = fakeWindow("portal"); // cross-origin: assigning `opener` throws
++        open.mockReturnValueOnce(existing);
++
++        expect(() => openAquaMeetCall(BASE, ROOM_ID)).not.toThrow();
++        const readable = fakeWindow("blank"); // a found window that is still readable
++        forgetAquaMeetWindow();
++        open.mockReturnValueOnce(readable);
++        openAquaMeetCall(BASE, OTHER_ROOM_ID);
++        expect(readable.opener).toBeNull();
++    });
++
++    it("a second click on the same room never reloads the window: it re-assigns the address with a changed fragment only", () => {
 +        const win = fakeWindow("blank");
 +        open.mockReturnValue(win);
 +        openAquaMeetCall(BASE, ROOM_ID);
@@ -702,8 +879,23 @@ index 0000000..da12b63
 +        expect(openAquaMeetCall(BASE, ROOM_ID)).toBe("focused");
 +
 +        expect(open).toHaveBeenCalledTimes(1);
-+        expect(win.navigated).toHaveLength(1);
++        // the same page every time (a different path or query would load it again), the fragment never the same twice
++        expect(pages(win.navigated)).toEqual([pageOf(ROOM_ID), pageOf(ROOM_ID), pageOf(ROOM_ID)]);
++        const hashes = win.navigated.map((u) => split(u).hash);
++        expect(new Set(hashes).size).toBe(3);
++        hashes.forEach((h) => expect(h).toMatch(/^#from=element&t=\d+$/));
 +        expect(win.focus).toHaveBeenCalledTimes(3);
++    });
++
++    it("the fragment changes even when two clicks fall in the same millisecond", () => {
++        vi.spyOn(Date, "now").mockReturnValue(1_000);
++        const win = fakeWindow("blank");
++        open.mockReturnValue(win);
++        openAquaMeetCall(BASE, ROOM_ID);
++        openAquaMeetCall(BASE, ROOM_ID);
++
++        const [a, b] = win.navigated.map((u) => split(u).hash);
++        expect(a).not.toBe(b);
 +    });
 +
 +    it("a click on another room points the same window at that room", () => {
@@ -714,7 +906,7 @@ index 0000000..da12b63
 +        expect(openAquaMeetCall(BASE, OTHER_ROOM_ID)).toBe("opened");
 +
 +        expect(open).toHaveBeenCalledTimes(1);
-+        expect(win.navigated).toEqual([aquaMeetRoomUrl(BASE, ROOM_ID), aquaMeetRoomUrl(BASE, OTHER_ROOM_ID)]);
++        expect(pages(win.navigated)).toEqual([pageOf(ROOM_ID), pageOf(OTHER_ROOM_ID)]);
 +    });
 +
 +    it("opens a new window once the first one was closed", () => {
@@ -728,10 +920,10 @@ index 0000000..da12b63
 +        expect(openAquaMeetCall(BASE, ROOM_ID)).toBe("opened");
 +
 +        expect(open).toHaveBeenCalledTimes(2);
-+        expect(second.navigated).toEqual([aquaMeetRoomUrl(BASE, ROOM_ID)]);
++        expect(pages(second.navigated)).toEqual([pageOf(ROOM_ID)]);
 +    });
 +
-+    it("after a reload of Element (handle lost) the existing window on the same room is not navigated", () => {
++    it("after a reload of Element (handle lost) the existing window on the same room gets the fragment only", () => {
 +        // the window of that name is found by window.open("", name): it holds the portal, so its href is not readable
 +        open.mockReturnValueOnce(fakeWindow("blank"));
 +        openAquaMeetCall(BASE, ROOM_ID);
@@ -741,7 +933,7 @@ index 0000000..da12b63
 +
 +        expect(openAquaMeetCall(BASE, ROOM_ID)).toBe("focused");
 +
-+        expect(existing.navigated).toEqual([]);
++        expect(pages(existing.navigated)).toEqual([pageOf(ROOM_ID)]);
 +        expect(existing.focus).toHaveBeenCalledTimes(1);
 +    });
 +
@@ -754,22 +946,21 @@ index 0000000..da12b63
 +
 +        expect(openAquaMeetCall(BASE, OTHER_ROOM_ID)).toBe("opened");
 +
-+        expect(existing.navigated).toEqual([aquaMeetRoomUrl(BASE, OTHER_ROOM_ID)]);
++        expect(pages(existing.navigated)).toEqual([pageOf(OTHER_ROOM_ID)]);
 +    });
 +
-+    it("reports a blocked window (the blank window and the address both refused)", () => {
++    it("reports a blocked window: the blank window is refused, then the address is tried, and refused too", () => {
 +        open.mockReturnValue(null);
++
 +        expect(openAquaMeetCall(BASE, ROOM_ID)).toBe("blocked");
++
 +        expect(open).toHaveBeenCalledTimes(2);
-+    });
-+
-+    it("opens the address itself where a blank window is refused (Element Desktop: the system browser)", () => {
-+        open.mockReturnValueOnce(null).mockReturnValueOnce(fakeWindow("portal"));
-+
-+        expect(openAquaMeetCall(BASE, ROOM_ID)).toBe("opened");
-+
 +        expect(open).toHaveBeenNthCalledWith(1, "", AQUA_MEET_WINDOW_NAME);
-+        expect(open).toHaveBeenNthCalledWith(2, aquaMeetRoomUrl(BASE, ROOM_ID), AQUA_MEET_WINDOW_NAME);
++        // Element Desktop denies every window and opens an address in the system browser: both calls return null there,
++        // so this reports "blocked" although the browser opened (out of scope: Element Desktop polish)
++        expect(split(open.mock.calls[1][0]).page).toBe(pageOf(ROOM_ID));
++        expect(split(open.mock.calls[1][0]).hash).toMatch(/^#from=element&t=\d+$/);
++        expect(open.mock.calls[1][1]).toBe(AQUA_MEET_WINDOW_NAME);
 +    });
 +});
 +
@@ -810,7 +1001,7 @@ index 0000000..da12b63
 +
 +        expect(openCallInAquaMeet(roomOf(ROOM_ID))).toBe(true);
 +
-+        expect(win.navigated).toEqual([aquaMeetRoomUrl(BASE, ROOM_ID)]);
++        expect(pages(win.navigated)).toEqual([pageOf(ROOM_ID)]);
 +    });
 +
 +    it("takes the setting at the next click, no reload: back to Element call, then to aqua-meet again", () => {
@@ -820,7 +1011,7 @@ index 0000000..da12b63
 +        expect(openCallInAquaMeet(roomOf(ROOM_ID))).toBe(false);
 +        setting(CALLS_OPEN_IN_AQUA_MEET);
 +        expect(openCallInAquaMeet(roomOf(ROOM_ID))).toBe(true);
-+        expect(open).toHaveBeenCalledTimes(1); // the window is kept; the third click focused it
++        expect(open).toHaveBeenCalledTimes(1); // the window is kept; the third click only focused it and changed its fragment
 +        expect(win.focus).toHaveBeenCalledTimes(2);
 +    });
 +
@@ -862,7 +1053,23 @@ index 0000000..da12b63
 +
 +        expect(openCallInAquaMeet(roomOf("!plain:other.server"))).toBe(true);
 +
-+        expect(win.navigated).toEqual([aquaMeetRoomUrl(BASE, "!plain:other.server")]);
++        expect(pages(win.navigated)).toEqual([pageOf("!plain:other.server")]);
++    });
++
++    it("wouldOpenCallInAquaMeet answers the same question for a click, and opens nothing (the face's check)", () => {
++        setting(CALLS_OPEN_IN_AQUA_MEET);
++        expect(wouldOpenCallInAquaMeet(roomOf(ROOM_ID))).toBe(true);
++        expect(wouldOpenCallInAquaMeet(roomOf(ROOM_ID, true))).toBe(false); // a video room
++        expect(wouldOpenCallInAquaMeet(null)).toBe(false); // a room Element does not know
++        getCall.mockReturnValue({ presented: true, connectionState: ConnectionState.Disconnected } as never);
++        expect(wouldOpenCallInAquaMeet(roomOf(ROOM_ID))).toBe(false); // a call this device runs
++        getCall.mockReturnValue(null);
++        setting(CALLS_OPEN_IN_ELEMENT_CALL);
++        expect(wouldOpenCallInAquaMeet(roomOf(ROOM_ID))).toBe(false);
++        setting(CALLS_OPEN_IN_AQUA_MEET);
++        SdkConfig.reset();
++        expect(wouldOpenCallInAquaMeet(roomOf(ROOM_ID))).toBe(false); // no config key
++        expect(open).not.toHaveBeenCalled();
 +    });
 +
 +    it("says so when the browser blocks the window, and the click still does not start the built-in call", () => {
@@ -876,10 +1083,10 @@ index 0000000..da12b63
 +});
 diff --git a/apps/web/src/utils/AquaMeetCall.ts b/apps/web/src/utils/AquaMeetCall.ts
 new file mode 100644
-index 0000000..8fa1412
+index 0000000..aa49c89
 --- /dev/null
 +++ b/apps/web/src/utils/AquaMeetCall.ts
-@@ -0,0 +1,125 @@
+@@ -0,0 +1,165 @@
 +/*
 +Copyright 2026 inblock.io
 +
@@ -908,16 +1115,27 @@ index 0000000..8fa1412
 +/** The name of the one aqua-meet window. */
 +export const AQUA_MEET_WINDOW_NAME = "aqua-meet-call";
 +
-+/** The portal's entry from Element: microphone on, camera off, chat panel closed. */
++/**
++ * The portal's entry from Element: microphone on, camera off, chat panel closed. It is a fragment, not a query: a
++ * click on the room the window already shows assigns the address again with a changed fragment, which a window on
++ * that page takes without a reload and a window that has left it (the portal's "My meetings") loads as the call.
++ */
 +export const AQUA_MEET_FROM_ELEMENT = "from=element";
 +
 +const LAST_ROOM_KEY = "io.inblock.aqua_meet_call_room";
 +
 +export type OpenResult = "opened" | "focused" | "blocked";
 +
-+/** The portal address of a room's call, entered from Element. */
-+export function aquaMeetRoomUrl(baseUrl: string, roomId: string): string {
-+    return `${baseUrl}/r/${encodeURIComponent(roomId)}?${AQUA_MEET_FROM_ELEMENT}`;
++/** The portal address of a room's call, entered from Element; `stamp` makes the fragment differ from the last one. */
++export function aquaMeetRoomUrl(baseUrl: string, roomId: string, stamp?: number): string {
++    return `${baseUrl}/r/${encodeURIComponent(roomId)}#${AQUA_MEET_FROM_ELEMENT}${stamp === undefined ? "" : `&t=${stamp}`}`;
++}
++
++let lastStamp = 0;
++/** Never the same twice in this page view (two clicks in one millisecond), and later than any before a reload of Element. */
++function nextStamp(): number {
++    lastStamp = Math.max(lastStamp + 1, Date.now());
++    return lastStamp;
 +}
 +
 +/** The window this page opened, and the room it was sent to. Lost when Element reloads (see `lastRoom`). */
@@ -948,17 +1166,32 @@ index 0000000..8fa1412
 +    }
 +}
 +
++/**
++ * Cut the window's link back to this Element tab: the portal signs in at another origin inside that window, and a
++ * page there must not reach `opener.location`. Works while the window is still blank (ours); a window that holds
++ * the portal is cross-origin and refuses, but it was cut when it was opened (Element does the same in MatrixChat).
++ */
++function cutOpener(win: Window): void {
++    try {
++        win.opener = null;
++    } catch {
++        /* cross-origin: cut when it was opened */
++    }
++}
++
 +/** Forget the window handle (tests; the browser keeps the window itself). */
 +export function forgetAquaMeetWindow(): void {
 +    opened = null;
 +}
 +
 +/**
-+ * Show the room's call in the aqua-meet window: bring the window forward when it is open on that room (never
-+ * navigated, so the page is not reloaded and there is no second presence), otherwise open or re-point it.
-+ * A `window.open(url, name)` with the same name would reload the portal, so the address is only set on a window
-+ * that is new or shows another room. After a reload of Element the handle is gone: `window.open("", name)`
-+ * returns the window of that name without navigating it, and the room it shows is read from sessionStorage.
++ * Show the room's call in the aqua-meet window and bring it forward. Element knows the room it last sent the window
++ * to, not where the window is now (the person may have gone to "My meetings"), and cannot read its address. So every
++ * click assigns the room's address again with a fragment that has changed: a window on that page takes a fragment
++ * change without a reload (the call goes on, no second presence), a window that has left the page loads the room's call.
++ * A `window.open(url, name)` with the same name and address would reload the portal. After a reload of Element the
++ * handle is gone: `window.open("", name)` returns the window of that name without navigating it, and the room it
++ * shows is read from sessionStorage.
 + */
 +export function openAquaMeetCall(baseUrl: string, roomId: string): OpenResult {
 +    let win: Window | null = opened && !opened.win.closed ? opened.win : null;
@@ -966,36 +1199,50 @@ index 0000000..8fa1412
 +    if (!win) {
 +        win = window.open("", AQUA_MEET_WINDOW_NAME);
 +        if (!win) {
-+            // Element Desktop refuses a blank window and opens an address in the system browser (one tab per click, no
-+            // handle); a pop-up blocker refuses both, and that is "blocked".
-+            if (!window.open(aquaMeetRoomUrl(baseUrl, roomId), AQUA_MEET_WINDOW_NAME)) return "blocked";
++            // Element Desktop denies every window and opens an address in the system browser, so both calls return null
++            // there: this reports "blocked" (and the dialog shows) although the tab opened. Out of scope (Element Desktop
++            // polish). A pop-up blocker refuses both as well.
++            const other = window.open(aquaMeetRoomUrl(baseUrl, roomId, nextStamp()), AQUA_MEET_WINDOW_NAME);
++            if (!other) return "blocked";
++            cutOpener(other);
++            opened = { win: other, roomId };
 +            rememberRoom(roomId);
 +            return "opened";
 +        }
++        cutOpener(win);
 +        shownRoom = isBlank(win) ? null : lastRoom();
 +    }
-+    const sameRoom = shownRoom === roomId;
-+    if (!sameRoom) win.location.href = aquaMeetRoomUrl(baseUrl, roomId);
++    win.location.href = aquaMeetRoomUrl(baseUrl, roomId, nextStamp());
 +    opened = { win, roomId };
 +    rememberRoom(roomId);
 +    win.focus();
-+    return sameRoom ? "focused" : "opened";
++    return shownRoom === roomId ? "focused" : "opened";
 +}
 +
 +/**
-+ * Called by RoomViewStore for a `ViewRoom` that asks to view a call.
-+ * @returns true when the call went to aqua-meet (the caller then must not start Element's call).
-+ *          False, and nothing touched, when the hook is off (no `io.inblock.aqua_meet` config, or the setting is on
-+ *          "Element call", its starting value), in a video room, or when this device already runs the room's call.
++ * Would a click that asks to view this room's call go to aqua-meet? Pure: reads the config, the setting and the call
++ * store, opens nothing. False when the hook is off (no `io.inblock.aqua_meet` config, or the setting is on "Element
++ * call", its starting value), for a room Element does not know, in a video room, or when this device already runs the
++ * room's call. `RoomViewStore.viewRoom` and `ClientViewGate.needsStockUi` ask it, so both decide alike.
 + */
-+export function openCallInAquaMeet(room: Room): boolean {
-+    const baseUrl = getAquaMeetBaseUrl();
-+    if (!baseUrl) return false;
++export function wouldOpenCallInAquaMeet(room: Room | null | undefined): boolean {
++    if (!room) return false;
++    if (!getAquaMeetBaseUrl()) return false;
 +    if (SettingsStore.getValue(CALLS_OPEN_IN_SETTING) !== CALLS_OPEN_IN_AQUA_MEET) return false;
 +    if (isVideoRoom(room)) return false;
 +    // A built-in call this device runs (lobby or connected): its maximise and minimise clicks stay Element's own.
 +    const local = CallStore.instance.getCall(room.roomId);
-+    if (local && (local.presented || isConnected(local.connectionState))) return false;
++    return !(local && (local.presented || isConnected(local.connectionState)));
++}
++
++/**
++ * Called by RoomViewStore for a `ViewRoom` that asks to view a call.
++ * @returns true when the call went to aqua-meet (the caller then must not start Element's call); false, and nothing
++ *          touched, when `wouldOpenCallInAquaMeet` says no.
++ */
++export function openCallInAquaMeet(room: Room): boolean {
++    const baseUrl = getAquaMeetBaseUrl();
++    if (!baseUrl || !wouldOpenCallInAquaMeet(room)) return false;
 +
 +    if (openAquaMeetCall(baseUrl, room.roomId) === "blocked") {
 +        Modal.createDialog(ErrorDialog, {
