@@ -15,7 +15,7 @@
 #                                    (i18n/en_EN.json is served as i18n/en_EN.<hash>.json)
 #   widgets/element-call/assets/index-*.js
 #                                    the entry chunk of the Element Call embedded build the
-#                                    image serves (entries 17 and 18); the `*` is the chunk hash, read
+#                                    image serves (entries 18 to 20); the `*` is the chunk hash, read
 #                                    from widgets/element-call/index.html
 #
 # Used by dockerfiles/Dockerfile.element (fails the build when a row is missing from the
@@ -53,6 +53,7 @@
 14	bundles/*/element-web-app.js	mx_ClientViewFacelift_
 15	i18n/en_EN.json	face_notice_set
 16	i18n/en_EN.json	Messages here are deleted after
-17	widgets/element-call/assets/index-*.js	[aqua-meet audio output]
-18	widgets/element-call/assets/index-*.js	[KeyRecovery]
-19	widgets/element-call/assets/index-*.js	service_members
+17	i18n/en_EN.json	Calls open in
+18	widgets/element-call/assets/index-*.js	[aqua-meet audio output]
+19	widgets/element-call/assets/index-*.js	[KeyRecovery]
+20	widgets/element-call/assets/index-*.js	service_members

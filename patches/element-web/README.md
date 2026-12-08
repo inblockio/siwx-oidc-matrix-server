@@ -2,7 +2,7 @@
 
 This directory is the **complete, canonical list of every modification we apply to
 upstream Element Web source** before building, and to the Element Call embedded build
-that the image serves (entries 17 to 19, whose patch files live in
+that the image serves (entries 18 to 20, whose patch files live in
 [`patches/element-call/`](../element-call/)). `dockerfiles/Dockerfile.element` is the
 single build source for the element-web image that CI publishes from `main`, and it
 applies exactly the patches listed here, each with `git apply --verbose` so **a patch
@@ -12,7 +12,7 @@ that stops applying fails the image build loudly** — never silently at runtime
 repository. Each change is licensed like the Element Web file it changes, which for the
 code the image ships means AGPL-3.0-only OR GPL-3.0-only. A docs file, an Apache-2.0 test
 and two tests that adapt an AGPL-only harness differ; [`NOTICE`](../../NOTICE) lists them.
-Entries 17 to 19 change Element Call, which is AGPL-3.0-only OR LicenseRef-Element-Commercial,
+Entries 18 to 20 change Element Call, which is AGPL-3.0-only OR LicenseRef-Element-Commercial,
 so those changes are AGPL-3.0-only (NOTICE).
 
 Rules of this registry:
@@ -100,16 +100,16 @@ Rules of this registry:
    this file): the Dockerfile fails the build on a row that no longer holds, and a row that
    stock now also carries (upstream shipped the string) no longer discriminates.
 
-   **Entries 17 to 19 are not in that loop**: they patch Element Call, not Element Web, and
+   **Entries 18 to 20 are not in that loop**: they patch Element Call, not Element Web, and
    their patch files are in `patches/element-call/`. At every bump read the version of
    `@element-hq/element-call-embedded` in the new tag's `apps/web/package.json`. The build
    fails when it differs from `ARG ELEMENT_CALL_STOCK_VERSION` in `deps`, so a bump cannot
    silently serve an older Element Call than the one Element Web moved to. When it moved,
    rebase the `element-call` stage: new `ELEMENT_CALL_TAG` and `ELEMENT_CALL_COMMIT`
    together (`git ls-remote https://github.com/element-hq/element-call 'refs/tags/<tag>^{}'`),
-   try the three patches, 17, 18 and then 19, against a fresh clone of that tag (`git apply --check`
-   of each after applying the ones before it), and read the retirement conditions of entries 17 to 19 before
-   forward-porting any (17 names the upstream issue to check first; 19 is retired when
+   try the three patches, 18, 19 and then 20, against a fresh clone of that tag (`git apply --check`
+   of each after applying the ones before it), and read the retirement conditions of entries 18 to 20 before
+   forward-porting any (18 names the upstream issue to check first; 20 is retired when
    element-call#4326 or its successor is in the pinned tag).
 
    **4b. Upstream refresh (every tag bump, from the repo root).** First, refresh the
@@ -246,9 +246,10 @@ re-litigated each time someone audits the registry.
 | 14 | `client-views-host` | Host layer for alternate user interfaces ("kits", first: Rocket.Chat): a switch in the user menu mounts a kit from `/kits/<id>/` in a same-origin iframe fed by Element's own view models. Five small hunks (pin, room list, call notifications, settings rollback, picture-in-picture) also change stock behaviour. | config key `client_views` AND `features.feature_client_views: true` |
 | 15 | `client-views-room-retention` | Disappearing messages in the Rocket.Chat face, on top of 13 and 14: a "Disappearing messages" entry in the Room Information card (opens Room Settings on Security & Privacy), an `expired` stub and one timer in the bridge for a message past the room's lifetime, and a notice line for a change of the lifetime. Forks three files of 14. | config key `io.inblock.room_retention` AND the two gates of entry 14 |
 | 16 | `room-retention-indicator` | A room whose messages are deleted automatically says so: a clock before its name in the room list (label and tooltip "Messages are deleted after 2 weeks") and a line under the name in the room header ("Messages here are deleted after 2 weeks"), both from the room's `m.room.retention` and live; the Rocket.Chat face gets the same two through `ViewRoom.retention` and the kit. | config key `io.inblock.room_retention` (the face part also needs the two gates of entry 14) |
-| 17 | `0180-bt-audio-output` | Patch to the **Element Call** embedded build, not to Element Web (file in `patches/element-call/`, built by the `element-call` stage): calls stay audible with Bluetooth headsets. A Windows hands-free output rule, an audio-output guard that holds LiveKit's remote audio on the chosen output and replays it after device or microphone changes, and autoplay-block reporting. | none |
-| 18 | `0190-media-key-recovery` | Second patch to the **Element Call** embedded build (file in `patches/element-call/`, built by the same `element-call` stage, applied after 17): a call recovers when a media E2EE key is lost. The widget client's call-key to-device sends are retried and sent again, and a watchdog re-sends our own call membership with a fresh `created_ts` when a remote stays undecryptable without a key. | none |
-| 19 | `0200-functional-members-ringing` | Third patch to the **Element Call** embedded build (file in `patches/element-call/`, built by the same `element-call` stage, applied after 18): a call skips the room's functional members (bots) when it picks whom to ring, counts a room with two people and a bot as a DM, and always labels a bot's media. Element Call reads the room's `io.element.functional_members` state event, which Element Web already grants the call widget. Port of element-hq/element-call#4326. | none; inert in a room without that state event |
+| 17 | `calls-open-in-aqua-meet` | A per-user setting "Calls open in" (Settings, Voice & Video; values "aqua-meet" and "Element call", starting on "Element call"). With "aqua-meet", a click on the call button, the header Join, the ring toast or the timeline call tile opens the room's call in ONE aqua-meet window (named `aqua-meet-call`, brought to the front, never reloaded by a second click) instead of starting Element's call; a video room keeps Element's call. Effective at the next click, no reload of Element. | config key `io.inblock.aqua_meet` (`{"url": "https://<aqua-meet>"}`); absent means no setting and stock behaviour |
+| 18 | `0180-bt-audio-output` | Patch to the **Element Call** embedded build, not to Element Web (file in `patches/element-call/`, built by the `element-call` stage): calls stay audible with Bluetooth headsets. A Windows hands-free output rule, an audio-output guard that holds LiveKit's remote audio on the chosen output and replays it after device or microphone changes, and autoplay-block reporting. | none |
+| 19 | `0190-media-key-recovery` | Second patch to the **Element Call** embedded build (file in `patches/element-call/`, built by the same `element-call` stage, applied after 18): a call recovers when a media E2EE key is lost. The widget client's call-key to-device sends are retried and sent again, and a watchdog re-sends our own call membership with a fresh `created_ts` when a remote stays undecryptable without a key. | none |
+| 20 | `0200-functional-members-ringing` | Third patch to the **Element Call** embedded build (file in `patches/element-call/`, built by the same `element-call` stage, applied after 19): a call skips the room's functional members (bots) when it picks whom to ring, counts a room with two people and a bot as a DM, and always labels a bot's media. Element Call reads the room's `io.element.functional_members` state event, which Element Web already grants the call widget. Port of element-hq/element-call#4326. | none; inert in a room without that state event |
 
 Entry 6 is gated by a labs flag:
 
@@ -276,6 +277,14 @@ Entry 16 is gated by the same key `io.inblock.room_retention` of entry 13: with 
 `ViewRoom.retention` exists, and nothing listens for retention events; a room without a positive integer `max_lifetime` looks
 exactly like stock with the key set too. Its face part runs only under the two gates of entry 14.
 
+Entry 17 is gated by the `config.json` key `io.inblock.aqua_meet`, an object whose `url` is the aqua-meet address
+(`{"io.inblock.aqua_meet": {"url": "https://dev.meet.inblock.io"}}`; only its origin is used, http or https). With the key absent,
+not an object, or without a usable `url`, the setting "Calls open in" is not shown and every call is Element's own, whatever an
+account stored earlier; tests prove it. With the key set the setting starts on "Element call": nothing changes for an account
+that never touched it. A deployment may change the starting value with `setting_defaults`
+(`{"InBlock.callsOpenIn": "aqua-meet"}`); that is a decision of its owner, not of this entry. `config/element-config.json` in
+this repository does not carry the key; a deployment's own config does (set through aqua-ops).
+
 Entry 13 is gated by the `config.json` key `io.inblock.room_retention` (an object with the picker's
 choices): key absent, null or not an object means stock Element, and tests prove it. `config/element-config.json`
 in this repository does not carry the key; a deployment's own config does (set through aqua-ops).
@@ -285,23 +294,23 @@ recorded by that deployment, not here.
 
 ## Which Dockerfile applies what
 
-**One Dockerfile, all nineteen patches.** `dockerfiles/Dockerfile.element` applies every
+**One Dockerfile, all twenty patches.** `dockerfiles/Dockerfile.element` applies every
 numbered patch below, in this file's order. **8 depends on 7** and **10 depends on 9**;
 each must stay after the entry it depends on (see their Order notes). **11 is applied
 after 1-10**: its `en_EN.json` hunk was generated against the tree with
-1-10 applied. **17 patches Element Call, not Element Web**: it is applied in its own build
+1-10 applied. **18 patches Element Call, not Element Web**: it is applied in its own build
 stage `element-call`, which precedes `deps`, to a clone of Element Call, and stage `deps`
 then replaces the `dist/` of the installed `@element-hq/element-call-embedded` package with
 that stage's build, right after `pnpm install`. It touches no Element Web file, so it is
-independent of 1-16 and of their order. **18 patches Element Call too**: it is applied in the
-same stage right after 17, because it is generated on top of the tree with 17 applied (the two
-change no file in common). **19 patches Element Call as well**: applied in the same stage after 18,
-because it changes `src/widget.ts` and `src/widget.test.ts` beside the lines 18 adds there. Until 2026-09-01 a
+independent of 1-17 and of their order. **19 patches Element Call too**: it is applied in the
+same stage right after 18, because it is generated on top of the tree with 18 applied (the two
+change no file in common). **20 patches Element Call as well**: applied in the same stage after 19,
+because it changes `src/widget.ts` and `src/widget.test.ts` beside the lines 19 adds there. Until 2026-09-01 a
 separate `dev` branch applied a different subset; that branch was merged into `main` and
 deleted, so there is a single Dockerfile.
 
-A tag bump must try every Element Web patch (1-16) in this file's order, and check entries
-17 to 19 as rule 4 says. **12 is applied after 11**; it touches
+A tag bump must try every Element Web patch (1-17) in this file's order, and check entries
+18 to 20 as rule 4 says. **12 is applied after 11**; it touches
 only `apps/web/src/utils/StorageAccess{,.test}.ts`, no file of 1-11. **13 is applied after 12**,
 last of the Element Web patches; of the stock files it changes only `en_EN.json` is also changed
 by an earlier entry (1, 3-8, 11), in a different place (its hunk is generated on the tree with 1-12
@@ -319,6 +328,10 @@ It is gated by `io.inblock.room_retention` and by the two gates of entry 14.
 (`ViewModelBridge.ts`, `types.ts`, in other places), `en_EN.json` next to the `room_retention` keys of entries 13 and 15, and
 `packages/shared-components` (the room list item view), so the `patch-tests` stage rebuilds that package's `dist/` as for 14.
 It is gated by `io.inblock.room_retention`.
+**17 is applied after 16**, last of the Element Web patches: it changes `RoomViewStore.tsx` and `settings/Settings.tsx`
+(both also changed by entry 14, in other places), `VoiceUserSettingsTab.tsx` (no other entry) and `client-views/ClientViewGate.tsx` (added by entry 14), `en_EN.json` (the `settings|voip`
+and `voip` groups, next to keys of 1, 3-8, 11 and 13-16), and adds files only it uses. It changes no `packages/shared-components` file.
+It is gated by `io.inblock.aqua_meet`.
 
 ---
 
@@ -2457,7 +2470,108 @@ It is gated by `io.inblock.room_retention`.
   `e2e/element/ew-retention-indicator.spec.mjs` (EW-RR3: both faces, on, off, and a room without the setting), skipped without
   `EW_RET_USER_DIR`; not run before the dev deploy.
 
-### 17. `0180-bt-audio-output.patch` - UPSTREAM DEFECT, our own fix (deliberately not filed; carry until upstream fixes it)
+### 17. `calls-open-in-aqua-meet.patch` - FEATURE, local (owner's ruling 2026-12-08, not an upstream defect; carry while aqua-meet is where calls from Element open)
+
+- **What:** a per-user setting "Calls open in" and, with it on "aqua-meet", one intercept that sends a call click to the
+  aqua-meet portal instead of starting Element's call. 12 files, 1175 lines added and 2 changed, all under `apps/web/src`:
+  1. **The intercept** (`stores/RoomViewStore.tsx`, 10 lines with its import, at the top of `viewRoom`). Every place that starts or joins an
+     Element call ends in `ViewRoom` with `view_call: true`: the room header's call button (`placeCall`), the header Join
+     (same click handlers), the incoming call toast's Join and Expand (`IncomingCallToast`), and the timeline call tile's
+     Join (`CallEvent`). `viewRoom` asks `openCallInAquaMeet(room)` first; when it answers true the payload goes on with
+     `view_call: false`, so Element neither creates nor starts a call, stays on the room's timeline, and the toast still
+     dismisses (it listens to the original action).
+  2. **`utils/AquaMeetCall.ts` (new).** `wouldOpenCallInAquaMeet(room)` is the one pure question "does this click go to aqua-meet?":
+     false, touching nothing, when the config key is absent (`utils/AquaMeetConfig.ts`), when the setting is not "aqua-meet", for a
+     room Element does not know, in a video room (`isVideoRoom`: the room's main view is the call, so it keeps Element's call), or
+     when this device already runs the room's Element call (a call object that is `presented` or connected: its maximise and
+     minimise clicks stay Element's). `openCallInAquaMeet(room)` asks it and then opens the window. Neither looks at encryption or at
+     the room's server: in an unencrypted room or a room of another server the click opens aqua-meet, which refuses there (wanted,
+     PLAN-MVP section 4). The window: ONE window named `aqua-meet-call`, address `<aqua-meet origin>/r/<room id>#from=element&t=<time>`
+     (the portal's entry: microphone on, camera off, chat closed; the flag is in the FRAGMENT). The handle is kept, and the opener
+     of the window is set to null as soon as it is opened or found (the portal sends that window to the issuer's sign-in page, and a
+     page there must not reach `opener.location`; Element does the same for its own popup in `MatrixChat.tsx`; a window that holds the
+     portal is cross-origin and refuses the assignment, it was cut when it was opened). Element knows the room it last sent the window to,
+     not where the window is now, and cannot read its address, so EVERY click assigns the room's address again with a changed `t`:
+     a window that is on that page takes a fragment-only change without a reload (the call goes on, no second presence; the
+     portal's router ignores such a change, `isFromElementNudge`), and a window that has gone to another page (the portal's "My
+     meetings") loads the room's call. A `window.open` with the same name and address would reload the portal. A click on another
+     room points the same window at that room; a closed window is opened again. After a reload of Element the handle is gone:
+     `window.open("", "aqua-meet-call")` returns the window of that name without navigating it, a blank (readable) one is new, one
+     that holds the portal throws on `location.href`, and the room it shows is read from `sessionStorage`
+     (`io.inblock.aqua_meet_call_room`); with no note the window is pointed at the room (one reload). A blocked window (no user
+     activation, a pop-up blocker refusing the blank window and then the address) shows an error dialog (`voip|aqua_meet_blocked_*`)
+     and does not start Element's call. Element Desktop denies every `window.open` and opens an address in the system browser, so
+     both calls return null there: the click opens a browser tab (no handle, a tab per click) but is reported as blocked and the dialog
+     shows (out of scope: Element Desktop polish, N4).
+  3. **`utils/AquaMeetConfig.ts` (new, pure).** `io.inblock.aqua_meet.url` to its origin (http or https only, else the hook is
+     off); the setting name `InBlock.callsOpenIn`, its values `aqua-meet` and `element-call`.
+  4. **The setting** (`settings/Settings.tsx`): `InBlock.callsOpenIn`, levels device, account and config (`LEVELS_ACCOUNT_SETTINGS`;
+     the dialog writes the account level, so it is per user and follows the account to every device), default `element-call`.
+     **The row** (`components/views/settings/CallsOpenInSection.tsx`, new, one element added to `VoiceUserSettingsTab.tsx`,
+     the tab of the other call settings): a section "Calls" with a select labelled "Calls open in" (options "aqua-meet",
+     "Element call") and one line of help. It renders nothing without the config key. The intercept reads the setting at each
+     click, so a change is effective at the next click with no reload of Element.
+  5. **The Rocket.Chat face** (`client-views/ClientViewGate.tsx`, 9 lines; the file is entry 14's): the dispatcher broadcasts the
+     original payload, so `needsStockUi` saw `view_call: true` and handed the room to stock Element although the click went to
+     aqua-meet. It now asks `wouldOpenCallInAquaMeet` for the room (`MatrixClientPeg.get()?.getRoom`), the same question
+     `viewRoom` asks, and the face stays. Every other hand-over (video rooms, an answered legacy call, a clicked notification) is
+     unchanged.
+  6. **Strings** (`en_EN.json`): `settings|voip|calls_*` (5) and `voip|aqua_meet_blocked_*` (2), sorted as `pnpm i18n:sort` writes them.
+- **Gating:** see the paragraph "Entry 17 is gated by" above. Without the key, no code path of this entry changes anything:
+  `openCallInAquaMeet` returns before it reads the setting, and the tab renders no row. Stock `RoomViewStore.test.ts` (44) and
+  `VoiceUserSettingsTab.test.tsx` (6) pass unchanged.
+- **Why (2026-12-04 and 2026-12-08, owner's rulings):** a call started in Element opens in aqua-meet, where a shared screen or a
+  person can be put in its own window; "a setting where I can set aqua-meet or matrix call when clicking the join button. So we
+  have easy fall back in case aqua-meet is not working as expected" (2026-12-04), "Include, setting starts on Element call"
+  (2026-12-08, decision D3 of lane MW). The call inside Element is the fallback and is not developed further. Evidence for one
+  intercept: aqua-meet `docs/superpowers/plans/multi-window/research-element-call-window.md` section F1, re-read in this tree
+  (the entry points above all dispatch `ViewRoom` with `view_call: true`; `RoomViewStore.viewRoom` is the one place that turns it
+  into `ElementCall.create` and `call.start`).
+- **Provenance:** authored on a tree of `v1.12.35` with entries 1-16 applied in the Dockerfile's order (`git apply`, no
+  `--3way`); the patch is the `git diff` of the tree to the change (no fork branch). Not an upstream PR. The portal half (the address
+  `/r/<room>?from=element` and a ring in direct messages) is in the aqua-meet repository, `portal/src/from-element.ts` and
+  `portal/src/widget.ts`.
+- **Marker:** `Calls open in` in the built `i18n/en_EN.json` (`settings|voip|calls_open_in`). **Stock and entries 1-16:**
+  0 occurrences (`git grep -F` over the tag commit `7001d81efc` and over the tree with entries 1-16 applied); **candidate:**
+  the patch adds it. Unproven on a built webapp until the Dockerfile's marker loop runs in CI.
+- **Order:** after entry 16, last of the Element Web patches. Proved 2026-12-08: on a fresh clone of `v1.12.35` the 17 Element Web
+  patches apply in the Dockerfile's order with `git apply`, and the resulting tree (git tree `fd2e6fa21b`) is the authoring tree.
+  It shares `RoomViewStore.tsx` and `settings/Settings.tsx` with entry 14 (other places) and `en_EN.json` with entries 1, 3-8, 11, 13-16
+  (its two groups, `settings|voip` and `voip`, are changed by no other entry, so a rebase of one of them needs only a context port).
+  `VoiceUserSettingsTab.tsx` and the new files are changed by no other entry.
+- **Upstream status:** FEATURE, local. Not proposed upstream: the module API has no hook that intercepts call placement
+  (research note F1), and a call surface that is another web app is deployment policy.
+- **Retirement:** aqua-meet stops being where calls from Element open, or the module API gains a call-placement hook
+  and the intercept can move out of the source. Remove the patch, its `COPY` and `git apply` lines, the `markers.tsv` row,
+  this entry, the README lines and `io.inblock.aqua_meet` from the deployments' `config.json`; an account's stored
+  `InBlock.callsOpenIn` is then ignored by stock Element.
+- **Known limits (the first four are the owner's: PLAN-MVP section 4, backlog):** Element keeps offering "Join" for a call the
+  person is in through aqua-meet; "in call" is not shown for it; Element Desktop opens a browser tab per click and keeps no handle,
+  so every click there is a new tab; Firefox and Safari may ignore `focus()`. The portal's own one-window lock (aqua-meet issue 26)
+  is out. A window that stays on the room's page after the person left the call there (the portal's "left" screen with Rejoin) is only
+  brought forward: the fragment change does not rejoin. The window is brought forward, not asserted in a headless browser. A voice-only call starts in aqua-meet with the camera off like every other: the portal has no
+  voice mode.
+- **Coverage:** vitest, run by the `patch-tests` stage on every pull request (the file list comes from the patch's `+++ b/` paths),
+  50 tests, none edits a stock test file: `utils/AquaMeetCall.test.ts` (31: the config parser, the address with its fragment flag,
+  the window handle across first click, second click, another room, a closed window, a reload of Element, a blocked window, the
+  opener cut on a window opened or found, a second click that re-assigns the same page with a changed fragment only (also within
+  one millisecond), and the decision: starting value, config absent, video room, running call, unencrypted or foreign room,
+  flipping the setting at each click, `wouldOpenCallInAquaMeet` opening nothing), `stores/RoomViewStore.aquaMeet.test.ts` (9: the
+  real store with the dispatcher: no `ElementCall.create` and the room stays on the timeline, two more clicks only focus and
+  change the fragment, Element call, no config key, a video room, a running call, a plain room view, the setting flipped between
+  clicks), `client-views/ClientViewGate.aquaMeet.test.ts` (5: a call click that opens aqua-meet leaves the face where it is; Element
+  call, no config key, a video room, a running call, an unknown room and the other hand-overs are unchanged),
+  `components/views/settings/tabs/user/VoiceUserSettingsTab.aquaMeet.test.tsx` (5: row absent without the key and with an unusable
+  address, shown and starting on "Element call", the choice written at the account level, the stored value shown). Written red
+  first for the PR 106 review fixes (opener, fragment, face). **Coverage (rule 2):** Playwright leg in siwx-oidc,
+  `e2e/element/ew-calls-open-in-aqua-meet.spec.mjs` (EW-AM1, `@ew-p17`: the setting and its starting value, one window with the right
+  address (`#from=element&t=<time>`), name and no link back (`window.opener` null), a second click without a new window, a second
+  request or a reload and with only the fragment changed, a window that left the room's page loading the call again, Element call
+  again, a video room; the aqua-meet origin is answered with a stub), skipped without `EW_AM_USER_DIR`; not run before the dev
+  deploy. Not covered by either: the window coming to the front, and the ring toast and timeline tile as clicks (they end in the
+  same handler; the store tests drive it).
+
+### 18. `0180-bt-audio-output.patch` - UPSTREAM DEFECT, our own fix (deliberately not filed; carry until upstream fixes it)
 
 This is the only entry that is not a patch to Element Web: the file is
 [`patches/element-call/0180-bt-audio-output.patch`](../element-call/0180-bt-audio-output.patch)
@@ -2514,7 +2628,7 @@ with line offsets only). aqua-meet's own copy stays at v0.26.1 until it moves it
   change or the microphone opening, and its autoplay-block reporting. Before the SDK these hosts had no guard at all.
   **Layering exception:** the factory imports the guard from `src/state/audioOutputGuard.ts`
   (`../../../../src/state/audioOutputGuard.ts`), the second place the SDK reaches into `src/` (upstream's direction is
-  `src` to `sdk`, `sdk/SdkArchitecture.md`; entry 18 has the first). Moving the guard into `sdk/` would drop the exception
+  `src` to `sdk`, `sdk/SdkArchitecture.md`; entry 19 has the first). Moving the guard into `sdk/` would drop the exception
   but also move a file aqua-meet's row `0181` imports from `src/state/`; revisit when aqua-meet moves its tag.
 - **How it reaches the image:** Element Web v1.12.35 does not build Element Call.
   `apps/web/webpack.config.ts` (line 719) copies `dist/**` of the installed npm package
@@ -2542,7 +2656,7 @@ with line offsets only). aqua-meet's own copy stays at v0.26.1 until it moves it
   local member and the key provider moved into `sdk/` (`@element-hq/matrixrtc-sdk`, aliased to `./sdk/index.ts` by the
   build; `sdk/SdkMigration.md` in the tag lists what went where), and the app became a consumer of it. It also moves
   matrix-js-sdk to 44.0.0 (`3f05dc4d104a`), whose `MatrixRTCSession` renamed `joinRTCSession` to `join` and
-  `leaveRoomSession` to `leave` (relevant to entry 18's tests). v0.28.2's own release note is one fix (an uncaught
+  `leaveRoomSession` to `leave` (relevant to entry 19's tests). v0.28.2's own release note is one fix (an uncaught
   exception in `downloadConfig`, element-call#4419). Serving this image therefore also serves those changes. Rule 4
   treats a bump of the embedded Element Call as a normal part of an Element Web bump; a deploy of this entry needs the
   real-browser user check of a call like any other build.
@@ -2587,10 +2701,10 @@ with line offsets only). aqua-meet's own copy stays at v0.26.1 until it moves it
   obsolete. Check both at every `ELEMENT_WEB_TAG` bump (rule 4): if the new tag installs an
   Element Call newer than v0.28.2, the build fails until the stage is rebased, and the rebase
   is the moment to test whether the patch still applies and is still needed. When the
-  patch is dropped and entry 18 is gone too, delete the `element-call` stage, the `deps`
+  patch is dropped and entry 19 is gone too, delete the `element-call` stage, the `deps`
   replacement, `patches/element-call/`, the rows of `markers.tsv`, the grammar line for
   `widgets/element-call/assets/index-*.js` in the two marker scripts, and the entries'
-  README and NOTICE lines, and let Element Web's own `dist/` through again. While entry 18
+  README and NOTICE lines, and let Element Web's own `dist/` through again. While entry 19
   stays, only this patch's `COPY` and `git apply` lines, its file, its marker row and its
   README and NOTICE lines go.
 - **Coverage (rule 2):** none in this repository's CI beyond the marker, and plainly so. The
@@ -2599,7 +2713,7 @@ with line offsets only). aqua-meet's own copy stays at v0.26.1 until it moves it
   against the v0.26.1 form of this patch file. On the v0.28.2 form they were run once locally on 2026-11-20
   (a clone of the tag with both patches applied, `pnpm exec vitest run --project unit`): `audioOutputGuard.test.ts` 11,
   `headsetOutput.test.ts` 7 and the SDK `ConnectionFactory.test.ts` 7 (6 upstream, 1 ours), all green, together with
-  entry 18's files (136 tests in the eight files, 0 failed), and `tsc --noEmit` of that tree. There is no leg in the siwx-oidc Element suite
+  entry 19's files (136 tests in the eight files, 0 failed), and `tsc --noEmit` of that tree. There is no leg in the siwx-oidc Element suite
   (`e2e/element/`) either. What this repository proves is that the patch applied and its
   code reached the served bundle: the build fails on a missing marker
   (`[aqua-meet audio output]`, the guard's logger name, a row of `markers.tsv` in
@@ -2613,12 +2727,12 @@ with line offsets only). aqua-meet's own copy stays at v0.26.1 until it moves it
   `dockerfiles/Dockerfile.element`, is the corresponding source of the modification; it is
   public.
 
-### 18. `0190-media-key-recovery.patch` - UPSTREAM DEFECT (element-hq/element-call#4127 open; fix upstream, carry until it ships)
+### 19. `0190-media-key-recovery.patch` - UPSTREAM DEFECT (element-hq/element-call#4127 open; fix upstream, carry until it ships)
 
 The second entry that is not a patch to Element Web: the file is
 [`patches/element-call/0190-media-key-recovery.patch`](../element-call/0190-media-key-recovery.patch)
 (a `git format-patch` of one commit) and it applies to **Element Call v0.28.2**
-(`b4dd44bd78c1296fb8c28519bfc41cb488d636fd`) **with entry 17 applied first**: it is generated on
+(`b4dd44bd78c1296fb8c28519bfc41cb488d636fd`) **with entry 18 applied first**: it is generated on
 top of the tree that 0180 produces. It changes no file that 0180 changes. Up to v0.26.1 the same file was carried
 by the Element Call build of the aqua-meet repository (row `0190` of its Element Call patch
 registry); the v0.28.2 form differs from that row in the places named under "Ported to v0.28.2" below, and
@@ -2662,8 +2776,8 @@ aqua-meet's own copy stays at v0.26.1 until it moves its tag.
      (8; the real `RoomWidgetClient` with a mocked widget API and the real `MatrixRTCSession`),
      `room/useLoadGroupCall.test.tsx` (2) and added cases in the connection's `Connection.test.ts` and
      `widget.test.ts`; the five files together were 110 tests, all passing on the patched tree
-     (v0.26.1, 16 and 17). On v0.28.2 the same five files (SDK `Connection.test.ts` is 16 tests with the five added
-     cases, `widget.test.ts` 4) are green with 16 and 17 applied.
+     (v0.26.1, 18 and 19). On v0.28.2 the same five files (SDK `Connection.test.ts` is 16 tests with the five added
+     cases, `widget.test.ts` 4) are green with 18 and 19 applied.
   The patch adds four files with the header "Copyright 2026 Aqua Meet contributors" and
   "SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Element-Commercial".
 - **Ported to v0.28.2 (2026-11-20, orchestrator ruling recorded in STATE; the owner can overturn it).** Seven of the nine
@@ -2674,7 +2788,7 @@ aqua-meet's own copy stays at v0.26.1 until it moves its tag.
   `onParticipantDisconnected`, `onEncryptionError` (remote participants only), a `RoomEvent.Disconnected` listener and the
   same call from `scope.onEnd`. **Layering exception:** the connection imports `getKeyRecoveryWatchdog` from
   `src/e2ee/keyRecovery.ts` (`../../../../src/e2ee/keyRecovery.ts`), the one place in the SDK that reaches into `src/`
-  together with entry 17's guard import (upstream's direction is `src` to `sdk`). Why: the watchdog is wired to the widget
+  together with entry 18's guard import (upstream's direction is `src` to `sdk`). Why: the watchdog is wired to the widget
   client and the session in `src/`, and the room events it needs are only seen inside the connection; the other ways
   (an SDK extension point, or observing `RTCMember.encryptionError$` from `src/`) would change which identity and which
   room the watchdog's episodes are keyed on, a behaviour change this entry does not make. **The session binding is
@@ -2685,7 +2799,7 @@ aqua-meet's own copy stays at v0.26.1 until it moves its tag.
   second argument (the old `focus_active` third argument is gone), `_onRTCSessionMemberUpdate()` is the public
   `ensureRecalculateSessionMembers()`, and the join config's `makeKeyDelay` (deprecated, unused by the new encryption
   manager) is `useKeyDelay`. All 8 tests pass; the `keyRecovery.ts` code itself needed no change.
-- **How it reaches the image:** exactly like entry 17 (read "How it reaches the image" there). The
+- **How it reaches the image:** exactly like entry 18 (read "How it reaches the image" there). The
   `element-call` stage copies the patch and applies it with `git apply --verbose` right after 0180,
   with no `--3way`, so a patch that stops applying fails the image build; `VITE_APP_VERSION` names
   both patches (`embedded-v0.28.2-aqua.0180.0190`); stage `deps` replaces the installed package's
@@ -2720,12 +2834,12 @@ aqua-meet's own copy stays at v0.26.1 until it moves its tag.
   (`ELEMENT_CALL_TAG`) and in the one Meet pins. Check at every `ELEMENT_WEB_TAG` bump (rule 4)
   and whenever #4127 closes. When dropping: delete the patch file, its `COPY` and `git apply`
   lines in the `element-call` stage, the row of `markers.tsv`, and this entry's README and NOTICE
-  lines; keep the stage while entry 17 is carried (entry 17 says what goes when both are gone).
+  lines; keep the stage while entry 18 is carried (entry 18 says what goes when both are gone).
 - **Coverage (rule 2):** none in this repository's CI beyond the marker, and plainly so, as for
-  entry 17. The tests belong to the patched Element Call tree, and the `Element patch unit tests`
+  entry 18. The tests belong to the patched Element Call tree, and the `Element patch unit tests`
   job runs Element Web's tree; they run in the aqua-meet repository against this same patch file
-  and were run for this entry on the tree of v0.26.1 with 16 and 17 applied, and once locally on v0.28.2 with both
-  applied (2026-11-20; see entry 17's Coverage). There is no leg in
+  and were run for this entry on the tree of v0.26.1 with 18 and 19 applied, and once locally on v0.28.2 with both
+  applied (2026-11-20; see entry 18's Coverage). There is no leg in
   the siwx-oidc Element suite (`e2e/element/`): the failure needs a lost to-device message, which
   the suite does not produce. What this repository proves is that the patch applied and its code
   reached the served bundle: the build fails on a missing marker (`[KeyRecovery]`, the log prefix of
@@ -2737,13 +2851,13 @@ aqua-meet's own copy stays at v0.26.1 until it moves its tag.
   `patches/element-call/0190-media-key-recovery.patch` and the pinned tag and commit in
   `dockerfiles/Dockerfile.element`, is the corresponding source of the modification; it is public.
 
-### 19. `0200-functional-members-ringing.patch` - UPSTREAM DEFECT (element-hq/element-call#4326 open; carry until it ships)
+### 20. `0200-functional-members-ringing.patch` - UPSTREAM DEFECT (element-hq/element-call#4326 open; carry until it ships)
 
 The third entry that is not a patch to Element Web: the file is
 [`patches/element-call/0200-functional-members-ringing.patch`](../element-call/0200-functional-members-ringing.patch)
 (a `git format-patch` of one commit) and it applies to **Element Call v0.28.2**
-(`b4dd44bd78c1296fb8c28519bfc41cb488d636fd`) **with entries 17 and 18 applied first**: it changes
-`src/widget.ts` and `src/widget.test.ts` next to the lines 18 adds there, and it was generated on top of that tree.
+(`b4dd44bd78c1296fb8c28519bfc41cb488d636fd`) **with entries 18 and 19 applied first**: it changes
+`src/widget.ts` and `src/widget.test.ts` next to the lines 19 adds there, and it was generated on top of that tree.
 It is a port of [element-hq/element-call#4326](https://github.com/element-hq/element-call/pull/4326)
 ("Consider functional members when ringing (fix dialing sound does not stop)", open, against `main`).
 
@@ -2766,9 +2880,9 @@ It is a port of [element-hq/element-call#4326](https://github.com/element-hq/ele
 - **Gate:** none in the build; the patch is inert without the mark: in a room that has no
   `io.element.functional_members` state event the set is empty and every code path equals stock. The
   reading side needs the room to carry the event; writing it is not part of this entry.
-- **Ported to v0.28.2 (2026-11-26).** The upstream diff applies to v0.28.2 with 17 and 18 applied except for one
+- **Ported to v0.28.2 (2026-11-26).** The upstream diff applies to v0.28.2 with 18 and 19 applied except for one
   hunk, and two lines that apply but fail at run time. (a) `src/widget.test.ts`: the import hunk was rejected
-  because 18 adds `afterEach` and `type MatrixClient` there; resolved by hand, the new import placed before
+  because 19 adds `afterEach` and `type MatrixClient` there; resolved by hand, the new import placed before
   `type MatrixClient`. (b) `CallViewModel.test.ts`: the new ringing test uses `RTC_CALL_INTENT_AUDIO`, which
   upstream `main` has and v0.28.2 does not (the existing ringing tests say `intent: "audio"`); replaced by the
   literal, or the test dies with a `ReferenceError`. (c) The two new one-on-one layout tests expect
@@ -2783,7 +2897,7 @@ It is a port of [element-hq/element-call#4326](https://github.com/element-hq/ele
   `WidgetMessaging.ts:206`, which is how `models/Call.ts:945` creates Element Call). Its unit test lists the same
   capability (`ElementWidgetDriver.test.ts:110`). None of our Element Web patches touches that driver. Because
   Element Web grants it already, no Element Web patch is needed and no permission prompt appears.
-- **How it reaches the image:** exactly like entries 17 and 18. The `element-call` stage copies the patch and
+- **How it reaches the image:** exactly like entries 18 and 19. The `element-call` stage copies the patch and
   applies it with `git apply --verbose` right after 0190, with no `--3way`, so a patch that stops applying fails
   the image build; `VITE_APP_VERSION` names the three patches (`embedded-v0.28.2-aqua.0180.0190.0200`); stage `deps`
   replaces the installed package's `dist/` with the stage's build.
@@ -2792,8 +2906,8 @@ It is a port of [element-hq/element-call#4326](https://github.com/element-hq/ele
   Stock Element Call has a `TODO: Respect io.element.functional_members` at both places.
 - **Evidence:** the PR and its diff (saved by the agent_call track at `call-ring-rca-20261124`); the stock
   `TODO` lines in `CallNotificationLifecycle.ts` and `CallViewModel.ts` at v0.28.2. Tests, 2026-11-26: on the
-  tree with 17 and 18 applied, the four touched test files fail on the stock production code (12 of 85 fail,
-  all the new or renamed cases) and pass with 19 (87 pass, 2 skipped upstream); the whole suite is 130 files,
+  tree with 18 and 19 applied, the four touched test files fail on the stock production code (12 of 85 fail,
+  all the new or renamed cases) and pass with 20 (87 pass, 2 skipped upstream); the whole suite is 130 files,
   1140 passed and 7 skipped, and `tsc` is clean.
 - **Upstream status:** UPSTREAM DEFECT, filed by Element as #4326 (open when checked, 2026-11-26). The vendored
   patch is a port, not the byte-for-byte PR diff: (a) to (c) above differ.
@@ -2801,7 +2915,7 @@ It is a port of [element-hq/element-call#4326](https://github.com/element-hq/ele
   `io.element.functional_members`) in the version `ELEMENT_CALL_TAG` pins. Check at every `ELEMENT_WEB_TAG` bump
   (rule 4). When dropping: delete the patch file, its `COPY` and `git apply` lines in the `element-call` stage, the
   row of `markers.tsv`, this entry and its README and NOTICE lines, and the `.0200` of `ELEMENT_CALL_VERSION`.
-- **Coverage (rule 2):** none in this repository's CI beyond the marker, as for entries 17 and 18: the tests belong
+- **Coverage (rule 2):** none in this repository's CI beyond the marker, as for entries 18 and 19: the tests belong
   to the patched Element Call tree (run above in a clone of the tag, not in the `Element patch unit tests` job). The
   marker `service_members` (the field `FunctionalMembers.ts` reads) in `widgets/element-call/assets/index-*.js`
   proves that the patched code reached the served bundle (the Dockerfile's loop checks it,
@@ -2882,7 +2996,7 @@ stamp and marker loop.
 `v1.12.33`, `45671bc88f`, in Dockerfile order; no retirement condition is met, none of the
 patched behaviours is in the 1.12.33 release notes). Element Web 1.12.33 installs
 `@element-hq/element-call-embedded` 0.26.1, the release the `element-call` stage already
-builds, so `ELEMENT_CALL_STOCK_VERSION` moves to 0.26.1 and entries 17 and 18 (13 and 14 on that date) are unchanged.
+builds, so `ELEMENT_CALL_STOCK_VERSION` moves to 0.26.1 and entries 18 and 19 (13 and 14 on that date) are unchanged.
 
 | # | Patch | Outcome at v1.12.33 |
 |---|---|---|
@@ -2901,7 +3015,7 @@ security fixes (GHSA-jx97-gwvc-pfxx, GHSA-pqp6-f7wc-6498; the advisory texts wer
 advisory API answered 404 for both); 1.12.35 adds only a synchronous safeStorage fallback (#35807). No retirement
 condition is met and none of the patched behaviours is in the 1.12.34 or 1.12.35 release notes. Rule 4b run the same
 day: no linked upstream item changed state, entry 9 has 0 differing added/removed lines against PR #35242
-(still open), element-call#4127 (entry 18) is still open.
+(still open), element-call#4127 (entry 19) is still open.
 Element Web 1.12.34 moved `@element-hq/element-call-embedded` from 0.26.1 to 0.28.2 (and
 `@element-hq/element-call-component` from a git commit to npm `0.28.1`), so the `element-call` stage was rebased as
 rule 4 requires: new `ELEMENT_CALL_TAG` and `ELEMENT_CALL_COMMIT`, `ELEMENT_CALL_STOCK_VERSION` 0.28.2.
@@ -2916,8 +3030,8 @@ rule 4 requires: new `ELEMENT_CALL_TAG` and `ELEMENT_CALL_COMMIT`, `ELEMENT_CALL
 | 13 | `room-retention` | **ported**, one import line in `MessagePanel.tsx` (see entry 13) |
 | 14 | `client-views-host` | **ported**, `PipContainer`, `RoomListViewModel` and two test import blocks; `ClientViewGate.test.tsx` fixed for happy-dom 21 (see entry 14) |
 | 15 | `client-views-room-retention` | applies unchanged once 14 is ported |
-| 17 | `0180-bt-audio-output` | **ported to Element Call v0.28.2**, factory hook into the SDK, unconditional attachment (see entry 17) |
-| 18 | `0190-media-key-recovery` | **ported to Element Call v0.28.2**, connection hook into the SDK, tests ported to js-sdk 44.0.0 (see entry 18) |
+| 18 | `0180-bt-audio-output` | **ported to Element Call v0.28.2**, factory hook into the SDK, unconditional attachment (see entry 18) |
+| 19 | `0190-media-key-recovery` | **ported to Element Call v0.28.2**, connection hook into the SDK, tests ported to js-sdk 44.0.0 (see entry 19) |
 
 Checks run locally on 2026-11-20 (not a deployed artefact): all fifteen Element Web patches applied in Dockerfile order
 to a fresh clone of the tag give the same tree as the ported working tree; `scripts/element-patch-tests.sh` on that tree
@@ -2930,7 +3044,7 @@ in `apps/web` of the patched tree: 3 errors, all in entry 14's `client-views/Vie
 keys that live in `shared-components`' catalog, `_t("timeline|message_shared_by", ...)` and
 `timeline|decryption_failure|historical_*`); none is in a file this bump changed, `languageHandler.ts` re-exports the same
 `_t` at v1.12.33, and the webpack build does not type-check, so they do not stop the image. Not run at v1.12.33, so
-whether they predate the bump is inferred, not measured; an owner of entry 14 should take them. The Element Call tree of the stage (the tag plus 16 and 17,
+whether they predate the bump is inferred, not measured; an owner of entry 14 should take them. The Element Call tree of the stage (the tag plus 18 and 19,
 `git apply --verbose` in the stage's order) type-checks with 0 errors, its eight patch test files (136 tests) pass, and
 `pnpm run build:embedded:production` of it succeeds locally with both markers in the one `assets/index-*.js` chunk.
 
@@ -2938,7 +3052,7 @@ whether they predate the bump is inferred, not measured; an owner of entry 14 sh
 
 Numbers in this record are those of their date: until 2026-10-25 the Element Call
 patches were entries 12 and 13; from 2026-10-25 until 2026-11-18 they were 13 and 14 (entry 12 is
-`sw-idb-reconnect`); from then until the face host layer was added (2026-11-18, entry 14 `client-views-host`) they were 14 and 15; until the face retention layer was added (2026-11-18, entry 15 `client-views-room-retention`) they were 15 and 16; until the retention indicator was added (2026-11-24, entry 16 `room-retention-indicator`) they were 16 and 17; since then they are 17 and 18, entry 13 is `room-retention`, entry 14 is `client-views-host`, entry 15 is `client-views-room-retention` and entry 16 is `room-retention-indicator`.
+`sw-idb-reconnect`); from then until the face host layer was added (2026-11-18, entry 14 `client-views-host`) they were 14 and 15; until the face retention layer was added (2026-11-18, entry 15 `client-views-room-retention`) they were 15 and 16; until the retention indicator was added (2026-11-24, entry 16 `room-retention-indicator`) they were 16 and 17; until the aqua-meet hook was added (2026-12-08, entry 17 `calls-open-in-aqua-meet`) they were 17 and 18; since then they are 18, 19 and 20 (`0200-functional-members-ringing` is the third), entry 13 is `room-retention`, entry 14 is `client-views-host`, entry 15 is `client-views-room-retention`, entry 16 is `room-retention-indicator` and entry 17 is `calls-open-in-aqua-meet`.
 
 "Applies clean" proves a patch can be applied; it does not prove that its code reached the
 served app. [`markers.tsv`](markers.tsv) lists, per entry, the fixed strings that do (rule 2).
@@ -3080,9 +3194,14 @@ What the table does not say, and the choices behind it:
   and in the tree with entries 1-15 applied (`git grep -F`). **Candidate:** the patch adds it to `en_EN.json` and uses the key in
   `utils/RoomRetentionIndicator.ts`. **Unproven until the Dockerfile's marker loop runs in CI:** that the built
   `i18n/en_EN.<hash>.json` carries it (it does for entry 14's `another user interface for your chats`, a text of the same kind).
-- **Entries 17 and 18 (2026-11-20), re-proved at Element Call v0.28.2.** Markers unchanged (`[aqua-meet audio output]`,
+- **Entry 17 (2026-12-08), nothing built, candidate side pending.** One row, `Calls open in` in `i18n/en_EN.json`, the text of the
+  setting's label (`settings|voip|calls_open_in`). **Stock:** 0 occurrences in the `v1.12.35` tag commit and in the tree with entries
+  1-16 applied (`git grep -F`). **Candidate:** the patch adds it to `en_EN.json` (twice: the label and the help line) and uses
+  the key in `components/views/settings/CallsOpenInSection.tsx`. **Unproven until the Dockerfile's marker loop runs in CI:** that the
+  built `i18n/en_EN.<hash>.json` carries it (it does for entry 16's `Messages here are deleted after`, a text of the same kind).
+- **Entries 18 and 19 (2026-11-20), re-proved at Element Call v0.28.2.** Markers unchanged (`[aqua-meet audio output]`,
   `[KeyRecovery]`, both in `widgets/element-call/assets/index-*.js`). **Candidate:** a local
-  `pnpm run build:embedded:production` of the v0.28.2 tag with entries 17 and 18 applied in the stage's order
+  `pnpm run build:embedded:production` of the v0.28.2 tag with entries 18 and 19 applied in the stage's order
   (`VITE_APP_VERSION=embedded-v0.28.2-aqua.0180.0190`, not the Docker image and not a deployed artefact) writes one
   entry chunk, `assets/index-BIUz3t7Z.js`, which carries each marker once and which `index.html` names. **Stock:** the
   `dist/` of `@element-hq/element-call-embedded@0.28.2` as pnpm installed it for Element Web v1.12.35 (13 `.js` files,
@@ -3090,8 +3209,8 @@ What the table does not say, and the choices behind it:
   one file on both sides. The stock package's `dist/` differs from a local build in chunks that upstream's CI adds (a
   Sentry release-injection file, a `rolldown-runtime` chunk, an `indexeddb-crypto-store` chunk); sizes are alike (45 MB each).
   The image build's own marker loop was not run for this entry: the image is built by CI.
-- **Entry 19 (2026-11-26), `service_members` in `widgets/element-call/assets/index-*.js`.** **Candidate:** a local
-  `pnpm run build:embedded:production` of the v0.28.2 tag with entries 17, 18 and 19 applied in the stage's order
+- **Entry 20 (2026-11-26), `service_members` in `widgets/element-call/assets/index-*.js`.** **Candidate:** a local
+  `pnpm run build:embedded:production` of the v0.28.2 tag with entries 18, 19 and 20 applied in the stage's order
   (`VITE_APP_VERSION=embedded-v0.28.2-aqua.0180.0190.0200`, not the Docker image) writes one entry chunk,
   `assets/index-DojcZw84.js`, with 1 occurrence (`getContent().service_members` of `FunctionalMembers.ts`). **Stock:**
   the `dist/` of `@element-hq/element-call-embedded@0.28.2` (`npm pack`, the entry chunk `assets/index-CqnG6OLe.js`): 0

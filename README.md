@@ -242,9 +242,9 @@ that refuses to run without the patch, MatrixRTC experimental features (MSC4108,
 MSC4143, MSC3266, MSC4222), delayed-event and message rate limits, retention off by
 default, server notices, and `serve_server_wellknown: false`.
 
-**Element Web: 16 patches, and 3 for the Element Call build it serves**, applied in this
+**Element Web: 17 patches, and 3 for the Element Call build it serves**, applied in this
 order by `dockerfiles/Dockerfile.element` with `git apply`; the order of 1-11 is
-load-bearing, and 13 to 16 are applied after 12. Registry (all nineteen entries):
+load-bearing, and 13 to 17 are applied after 12. Registry (all twenty entries):
 [`patches/element-web/README.md`](patches/element-web/README.md).
 
 1. [`force-first-device-recovery.patch`](patches/element-web/force-first-device-recovery.patch):
@@ -315,7 +315,15 @@ load-bearing, and 13 to 16 are applied after 12. Registry (all nineteen entries)
     after 2 weeks"), live as the setting changes; the Rocket.Chat face gets the same two through
     `ViewRoom.retention` and the kit. Only with the `io.inblock.room_retention` key (entry 13).
     FEATURE, local, not proposed upstream.
-17. [`0180-bt-audio-output.patch`](patches/element-call/0180-bt-audio-output.patch):
+17. [`calls-open-in-aqua-meet.patch`](patches/element-web/calls-open-in-aqua-meet.patch):
+    a per-user setting "Calls open in" (Settings, Voice & Video; "aqua-meet" or "Element call",
+    starting on "Element call"). With "aqua-meet", a click on the call button, the header Join,
+    the ring toast or the timeline call tile opens the room's call in one aqua-meet window
+    (brought to the front, never reloaded by a second click) instead of starting Element's call;
+    a video room keeps Element's call. Only with the `io.inblock.aqua_meet` config key (the
+    aqua-meet address): without it the setting is not shown and nothing changes. FEATURE, local,
+    not proposed upstream.
+18. [`0180-bt-audio-output.patch`](patches/element-call/0180-bt-audio-output.patch):
     a patch to **Element Call v0.28.2**, not to Element Web. The image builds Element
     Call's embedded widget from source with it (stage `element-call`) and serves that
     build instead of the npm package Element Web installs. Calls stay audible with
@@ -323,9 +331,9 @@ load-bearing, and 13 to 16 are applied after 12. Registry (all nineteen entries)
     audio on the chosen output across device and microphone changes, and autoplay-block
     reporting. Element Call is AGPL-3.0-only OR LicenseRef-Element-Commercial; this file
     is the source offer for the modification. UPSTREAM DEFECT, deliberately not filed.
-18. [`0190-media-key-recovery.patch`](patches/element-call/0190-media-key-recovery.patch):
+19. [`0190-media-key-recovery.patch`](patches/element-call/0190-media-key-recovery.patch):
     a second patch to **Element Call v0.28.2**, applied in the same `element-call` stage
-    after 17. A call recovers when a media E2EE key is lost: the widget client's call-key
+    after 18. A call recovers when a media E2EE key is lost: the widget client's call-key
     to-device sends are retried and sent again, and a watchdog re-sends our own call
     membership with a fresh `created_ts` when a remote stays undecryptable without a key.
     Without it a 1:1 call whose key does not get through stays silent until a redial.
@@ -333,9 +341,9 @@ load-bearing, and 13 to 16 are applied after 12. Registry (all nineteen entries)
     source offer for the modification. UPSTREAM DEFECT
     ([element-hq/element-call#4127](https://github.com/element-hq/element-call/issues/4127),
     open); carried until upstream ships a fix.
-19. [`0200-functional-members-ringing.patch`](patches/element-call/0200-functional-members-ringing.patch):
+20. [`0200-functional-members-ringing.patch`](patches/element-call/0200-functional-members-ringing.patch):
     a third patch to **Element Call v0.28.2**, applied in the same `element-call` stage
-    after 18. A call skips the room's functional members (bots and other service accounts,
+    after 19. A call skips the room's functional members (bots and other service accounts,
     the `io.element.functional_members` state event) when it picks whom to ring, and counts
     a room with two people and a bot as a DM; a bot in the call is always shown with a name
     tag. Without it a call into a DM with a bot can ring the bot, and the ring of the person
