@@ -152,6 +152,18 @@ class MarkerTestBase(unittest.HomeserverTestCase):
         self.settle()
         return uid
 
+    def admin_agent(self, name: str) -> str:
+        """A flagged account that is a server admin: its invites skip the spam checker (F2)."""
+        uid = self.user(name, admin_user=True)
+        self.put_flag(uid, uid)
+        self.settle()
+        return uid
+
+    def next_recheck(self) -> None:
+        """Let the re-check's interval pass (300 s by default) and the work it started finish."""
+        self.pump(3.1)  # 100 steps of 3.1 s: 310 s, one interval
+        self.settle()
+
     def make_room(
         self,
         creator: str,
@@ -173,6 +185,28 @@ class MarkerTestBase(unittest.HomeserverTestCase):
     def invite_and_join(self, room_id: str, inviter: str, invitee: str) -> None:
         self.helper.invite(room_id, inviter, invitee, tok=self.tokens[inviter])
         self.helper.join(room_id, invitee, tok=self.tokens[invitee])
+        self.settle()
+
+    def add_remote_member(self, room_id: str, user_id: str, membership: str = "join") -> None:
+        """A remote user's membership event arrives with no hook of ours called (no federation here)."""
+        from synapse.api.room_versions import RoomVersions
+
+        builder = self.hs.get_event_builder_factory().for_room_version(
+            RoomVersions.V10,
+            {
+                "type": "m.room.member",
+                "sender": user_id,
+                "state_key": user_id,
+                "room_id": room_id,
+                "content": {"membership": membership},
+            },
+        )
+        handler = self.hs.get_event_creation_handler()
+        event, unpersisted = self.get_success(handler.create_new_client_event(builder))
+        context = self.get_success(unpersisted.persist(event))
+        persistence = self.hs.get_storage_controllers().persistence
+        assert persistence is not None
+        self.get_success(persistence.persist_event(event, context))
         self.settle()
 
     def add_person(self, room_id: str, inviter: str, name: str = "q") -> str:
@@ -903,6 +937,223 @@ class TwoPeopleSweepCases(MarkerTestBase):
         self.assertEqual(len(self.fm_events_in(room_id)), n)
 
 
+class RecheckCases(MarkerTestBase):
+    """agent_call D8, round 2: the periodic re-check (default every 300 s).
+
+    It visits the chats that hold a joined flagged member and applies the start sweep's rule:
+    two or more people bring the held-back mark (a remote person who arrived without a local
+    invite, an invite of a server admin, neither of which calls a hook of ours), fewer than two
+    people take the flagged entries away again (a chat that dropped to one person gets its name
+    back). Entries of unflagged accounts and other keys stay; nothing is written without a change.
+    """
+
+    def two_people_and_an_agent(self, agents: int = 1) -> tuple[str, str, list[str]]:
+        p1 = self.user("p1")
+        flagged = [self.agent("a%d" % i) for i in range(agents)]
+        room_id = self.make_room(p1)
+        q = self.add_person(room_id, p1)
+        for a in flagged:
+            self.invite_and_join(room_id, p1, a)
+        return room_id, q, flagged
+
+    def test_leave_case_the_agent_is_removed_when_the_chat_drops_to_one_person(self) -> None:
+        room_id, q, (a,) = self.two_people_and_an_agent()
+        self.assertEqual(self.fm_members(room_id), [a])
+        self.helper.leave(room_id, q, tok=self.tokens[q])
+        self.settle()
+        self.assertEqual(self.fm_members(room_id), [a])  # no hook sees a leave: the re-check does
+        n = len(self.fm_events_in(room_id))
+        self.next_recheck()
+        self.assertEqual(self.fm_members(room_id), [])
+        self.assertEqual(self.fm_event(room_id).sender, "@p1:test")
+        self.assertEqual(len(self.fm_events_in(room_id)), n + 1)
+        self.next_recheck()
+        self.assertEqual(len(self.fm_events_in(room_id)), n + 1)  # nothing more to change
+
+    def test_leave_case_keeps_entries_of_unflagged_accounts_and_other_keys(self) -> None:
+        p1, a, q = self.user("p1"), self.agent("a"), self.user("q")
+        room_id = self.make_room(p1)
+        self.helper.send_state(
+            room_id, FM_TYPE, {"service_members": ["@other:test", q], "x.keep": {"k": 1}}, tok=self.tokens[p1]
+        )
+        self.invite_and_join(room_id, p1, q)
+        self.invite_and_join(room_id, p1, a)
+        self.assertEqual(self.fm_members(room_id), ["@other:test", q, a])
+        self.helper.leave(room_id, q, tok=self.tokens[q])
+        self.settle()
+        self.next_recheck()
+        self.assertEqual(self.fm_members(room_id), ["@other:test", q])  # only the flagged account went
+        self.assertEqual(self.fm_event(room_id).content["x.keep"], {"k": 1})
+        self.assertEqual(self.fm_event(room_id).sender, p1)
+
+    def test_leave_case_removes_every_agent_in_one_write(self) -> None:
+        room_id, q, agents = self.two_people_and_an_agent(agents=2)
+        self.assertEqual(sorted(self.fm_members(room_id) or []), sorted(agents))
+        self.helper.leave(room_id, q, tok=self.tokens[q])
+        self.settle()
+        n = len(self.fm_events_in(room_id))
+        self.next_recheck()
+        self.assertEqual(self.fm_members(room_id), [])
+        self.assertEqual(len(self.fm_events_in(room_id)), n + 1)
+
+    def test_a_chat_that_regains_its_second_person_is_marked_again(self) -> None:
+        room_id, q, (a,) = self.two_people_and_an_agent()
+        self.helper.leave(room_id, q, tok=self.tokens[q])
+        self.settle()
+        self.next_recheck()
+        self.assertEqual(self.fm_members(room_id), [])
+        self.add_person(room_id, "@p1:test", "q2")  # the join hook marks it at once
+        self.assertEqual(self.fm_members(room_id), [a])
+
+    def test_a_mark_removed_by_hand_comes_back_at_the_next_recheck_while_the_chat_holds_two_people(self) -> None:
+        # The flag is the truth (as at a start): the re-check applies the sweep's rule.
+        room_id, q, (a,) = self.two_people_and_an_agent()
+        self.helper.send_state(room_id, FM_TYPE, {"service_members": []}, tok=self.tokens["@p1:test"])
+        self.settle()
+        self.assertEqual(self.fm_members(room_id), [])
+        self.next_recheck()
+        self.assertEqual(self.fm_members(room_id), [a])
+
+    def test_leave_case_without_a_writer_is_skipped_with_one_line(self) -> None:
+        p1, a, q = self.user("p1"), self.agent("a"), self.user("q")
+        room_id = self.make_room(p1, public=True)
+        self.helper.join(room_id, q, tok=self.tokens[q])
+        self.invite_and_join(room_id, p1, a)
+        self.assertEqual(self.fm_members(room_id), [a])
+        self.helper.send_state(room_id, "m.room.power_levels", {"users": {p1: 100, q: 100}}, tok=self.tokens[p1])
+        self.helper.leave(room_id, p1, tok=self.tokens[p1])  # the inviter leaves: q stays alone with the agent
+        self.settle()
+        n = len(self.fm_events_in(room_id))
+        with capture_logs() as logs:
+            self.next_recheck()
+            self.next_recheck()
+        self.assertEqual(self.fm_members(room_id), [a])
+        self.assertEqual(len(self.fm_events_in(room_id)), n)
+        lines = logs.lines("inblock_agent_marker", "skip")
+        self.assertEqual(len(lines), 1, lines)
+        self.assertEqual([r.getMessage() for r in logs.at_least(logging.WARNING)], [])
+
+    def test_a_remote_person_who_arrived_without_a_local_invite_brings_the_mark(self) -> None:
+        p1, a = self.user("p1"), self.agent("a")
+        room_id = self.make_room(p1, public=True)
+        self.invite_and_join(room_id, p1, a)
+        self.assertIsNone(self.fm_event(room_id))
+        self.add_remote_member(room_id, "@far:other.example")  # F1: no hook of ours is called
+        self.pump(0.1)
+        self.assertIsNone(self.fm_event(room_id))
+        self.next_recheck()
+        self.assertEqual(self.fm_members(room_id), [a])
+        self.assertEqual(self.fm_event(room_id).sender, p1)
+
+    def test_an_invite_of_a_server_admin_brings_the_mark(self) -> None:
+        adm, a, q = self.user("adm", admin_user=True), self.agent("a"), self.user("q")
+        room_id = self.make_room(adm)
+        self.invite_and_join(room_id, adm, a)
+        self.assertIsNone(self.fm_event(room_id))
+        self.helper.invite(room_id, adm, q, tok=self.tokens[adm])  # F2: an admin's invite skips the spam checker
+        self.settle()
+        self.assertIsNone(self.fm_event(room_id))
+        self.next_recheck()
+        self.assertEqual(self.fm_members(room_id), [a])
+        self.assertEqual(self.fm_event(room_id).sender, adm)
+
+    def test_nothing_is_written_when_nothing_changed(self) -> None:
+        p1, a = self.user("p1"), self.agent("a")
+        two, one, hand, plain = (self.make_room(p1) for _ in range(4))
+        self.add_person(two, p1)
+        for r in (two, one, hand):
+            self.invite_and_join(r, p1, a)
+        self.helper.send_state(hand, FM_TYPE, {"service_members": ["@other:test"]}, tok=self.tokens[p1])
+        self.add_person(plain, p1)
+        before = {r: [e[0] for e in self.fm_events_in(r)] for r in (two, one, hand, plain)}
+        self.assertEqual(self.fm_members(two), [a])
+        with capture_logs() as logs:
+            self.next_recheck()
+            self.next_recheck()
+        self.assertEqual({r: [e[0] for e in self.fm_events_in(r)] for r in before}, before)
+        self.assertEqual(self.fm_members(hand), ["@other:test"])
+        if not WITHOUT_MODULE:
+            lines = logs.lines("inblock_agent_marker", "recheck done")
+            self.assertTrue(lines, "the re-check did not run")
+            self.assertTrue(all("3 room(s) visited, 0 marked, 0 unmarked" in x for x in lines), lines)
+        self.assertEqual([r.getMessage() for r in logs.at_least(logging.WARNING)], [])
+
+    @override_config({"modules": module_list(recheck_interval_seconds=0)})
+    def test_the_recheck_can_be_switched_off(self) -> None:
+        room_id, q, (a,) = self.two_people_and_an_agent()
+        self.helper.leave(room_id, q, tok=self.tokens[q])
+        self.settle()
+        self.next_recheck()
+        self.next_recheck()
+        self.assertEqual(self.fm_members(room_id), [a])
+
+    def test_the_recheck_interval_is_validated(self) -> None:
+        from inblock_agent_marker import AgentMarker
+        from synapse.module_api.errors import ConfigError
+
+        self.assertEqual(AgentMarker.parse_config({}).recheck_interval_seconds, 300.0)
+        self.assertEqual(AgentMarker.parse_config({"recheck_interval_seconds": 0}).recheck_interval_seconds, 0.0)
+        for bad in (-1, "300", True, 100000):
+            with self.assertRaises(ConfigError, msg=repr(bad)) as cm:
+                AgentMarker.parse_config({"recheck_interval_seconds": bad})
+            self.assertIn("recheck_interval_seconds", str(cm.exception))
+
+
+class InviteRetryCases(MarkerTestBase):
+    """The invite trigger runs before the invite event is stored: a read that misses it must retry."""
+
+    MARKER_AT_START = False
+
+    def test_an_invite_the_first_read_misses_is_found_by_the_retry(self) -> None:
+        p1, a, q = self.user("p1"), self.user("a"), self.user("q")
+        self.put_flag(a, a)
+        room_id = self.make_room(p1)
+        self.invite_and_join(room_id, p1, a)
+        marker = self.load_marker()
+        if marker is None:
+            self.skipTest("red control")
+        self.assertIsNone(self.fm_event(room_id))
+        real = marker._membership_of
+        reads: list[str | None] = []
+
+        async def miss_the_first_read(room: str, user: str) -> str | None:
+            if not reads:
+                reads.append(None)  # forced miss: the invite is not visible yet
+                return None
+            got = await real(room, user)
+            reads.append(got)
+            return got
+
+        marker._membership_of = miss_the_first_read
+        self.helper.invite(room_id, p1, q, tok=self.tokens[p1])
+        self.settle()
+        self.assertIsNone(reads[0])
+        self.assertGreaterEqual(len(reads), 2, reads)  # the retry happened
+        self.assertEqual(reads[-1], "invite")  # and saw the invite
+        self.assertEqual(self.fm_members(room_id), [a])
+        self.assertEqual(self.fm_event(room_id).sender, p1)
+
+
+class CountAfterWaitCases(MarkerTestBase):
+    """A chat the agent creates: the people are counted after the fresh-chat wait, not before.
+
+    The creator's join is stored before the invites of createRoom, and an admin's invites call
+    no spam checker hook, so the count that matters is the one after `own_room_delay_seconds`.
+    """
+
+    @override_config({"modules": module_list(own_room_delay_seconds=5)})
+    def test_an_admin_agents_new_chat_counts_its_people_after_the_wait(self) -> None:
+        p1, p2, a = self.user("p1"), self.user("p2"), self.admin_agent("a")
+        room_id = self.make_room(a)
+        self.pump(0.01)  # 1 s: the agent's join was announced and the module has looked: nobody else is in yet
+        self.assertIsNone(self.fm_event(room_id))
+        self.helper.invite(room_id, a, p1, tok=self.tokens[a])  # an admin's invites call no hook of ours
+        self.helper.invite(room_id, a, p2, tok=self.tokens[a])
+        self.pump(0.1)  # 10 s: past the 5 s wait; the re-check (300 s) is far away
+        self.assertEqual(self.fm_members(room_id), [a])
+        self.assertEqual(self.fm_event(room_id).sender, a)
+
+
 class LogNoiseTestCase(MarkerTestBase):
     """L2: the module must add no WARNING lines per event.
 
@@ -963,3 +1214,22 @@ class LogNoiseTestCase(MarkerTestBase):
             with open(out, "a") as f:
                 f.write(f"control: base={len(base)} on_new_event_noop={len(noisy)}\n")
         self.assertGreater(len(noisy), len(base))
+
+    def test_the_recheck_adds_and_removes_with_no_warnings(self) -> None:
+        if WITHOUT_MODULE:
+            self.skipTest("red control")
+        p1, a, q = self.user("rn-p1"), self.agent("rn-a"), self.user("rn-q")
+        gone, came = self.make_room(p1), self.make_room(p1, public=True)
+        self.add_person(gone, p1, "rn-q")
+        self.invite_and_join(gone, p1, a)
+        self.invite_and_join(came, p1, a)
+        self.assertEqual(self.fm_members(gone), [a])
+        self.assertIsNone(self.fm_event(came))
+        self.helper.leave(gone, q, tok=self.tokens[q])
+        self.add_remote_member(came, "@far:other.example")
+        with capture_logs() as logs:
+            self.next_recheck()
+        self.assertEqual(self.fm_members(gone), [])  # the re-check really worked in the measured pass
+        self.assertEqual(self.fm_members(came), [a])
+        msgs = [f"{r.name}: {r.getMessage()}" for r in logs.at_least(logging.WARNING)]
+        self.assertEqual(msgs, [])
