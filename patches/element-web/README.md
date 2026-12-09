@@ -2473,7 +2473,7 @@ It is gated by `io.inblock.aqua_meet`.
 ### 17. `calls-open-in-aqua-meet.patch` - FEATURE, local (owner's ruling 2026-12-08, not an upstream defect; carry while aqua-meet is where calls from Element open)
 
 - **What:** a per-user setting "Calls open in" and, with it on "aqua-meet", one intercept that sends a call click to the
-  aqua-meet portal instead of starting Element's call. 12 files, 1315 lines added and 2 changed, all under `apps/web/src`:
+  aqua-meet portal instead of starting Element's call. 12 files, 1319 lines added and 2 changed, all under `apps/web/src`:
   1. **The intercept** (`stores/RoomViewStore.tsx`, 10 lines with its import, at the top of `viewRoom`). Every place that starts or joins an
      Element call ends in `ViewRoom` with `view_call: true`: the room header's call button (`placeCall`), the header Join
      (same click handlers), the incoming call toast's Join and Expand (`IncomingCallToast`), and the timeline call tile's
@@ -2534,8 +2534,8 @@ It is gated by `io.inblock.aqua_meet`.
   the patch adds it. Unproven on a built webapp until the Dockerfile's marker loop runs in CI.
 - **Order:** after entry 16, last of the Element Web patches. Proved 2026-12-08: on a fresh clone of `v1.12.35` the 17 Element Web
   patches apply in the Dockerfile's order with `git apply`, and the resulting tree (git tree `fd2e6fa21b`) is the authoring tree.
-  Re-proved for the 2026-12-09 regeneration (opener kept, issue 107): the patch applies with `git apply --check` on the tree of
-  `v1.12.35` + entries 1-16 and gives the authoring tree (git tree `6591ad3ab6`).
+  Re-proved for the 2026-12-09 regeneration (opener kept, issue 107; doc comment reworded after review, no code line changed): the
+  patch applies with `git apply --check` on the tree of `v1.12.35` + entries 1-16 and gives the authoring tree (git tree `d8341634c5`).
   It shares `RoomViewStore.tsx` and `settings/Settings.tsx` with entry 14 (other places) and `en_EN.json` with entries 1, 3-8, 11, 13-16
   (its two groups, `settings|voip` and `voip`, are changed by no other entry, so a rebase of one of them needs only a context port).
   `VoiceUserSettingsTab.tsx` and the new files are changed by no other entry.
@@ -2550,12 +2550,18 @@ It is gated by `io.inblock.aqua_meet`.
   second click do nothing: once the portal is open in the window it is cross-origin, and a cross-origin window whose opener was
   cut refuses Element's `win.location.href = ...` with a SecurityError (so no fragment change, no `hashchange`, no window
   brought forward), and `window.open(url, "aqua-meet-call")` no longer finds the window by name, so a second window opens. With
-  the link kept, the assignment is allowed, `hashchange` fires on the same page and the window comes forward. The price: a
-  page in the aqua-meet window can send the Element tab to another address (`opener.location = ...`); it cannot read it
-  (cross-origin). Accepted by the lane head (2026-12-09) because the window's address comes only from the server's Element
-  config (`io.inblock.aqua_meet.url`, our own portal, which signs in to the same account anyway), and without the link the
-  browser does not let Element reach the window a second time. If the portal ever opens a third-party page in that window
-  without leaving it (it does not), this must be re-read. Proved in a real Chromium (lane MW probes `mw-2nd-click`); the
+  the link kept, the assignment is allowed, `hashchange` fires on the same page and the window comes forward. The price: any
+  page loaded in the aqua-meet window (the portal, the issuer's sign-in page on its own origin, and whatever a script injection on
+  either would run) can send the Element tab to another address (`opener.location = ...`); post messages to the Element tab and,
+  through `opener.frames`, to the frames inside it (widgets, the built-in call); and read how many frames the Element tab has and
+  whether it is closed. It cannot read the Element tab's page or storage and cannot close it. Accepted by the lane head
+  (2026-12-09) because the window's address comes only from the server's Element config (`io.inblock.aqua_meet.url`), the room id
+  is percent-encoded into one path segment, and the pages in that window are ours and sign in to the same account; and without
+  the link the browser does not let Element reach the window a second time. Re-read this if: the portal ever opens a third-party
+  page in that window without leaving it (it does not); Element's host, the portal or the issuer's sign-in page ever sends
+  `Cross-Origin-Opener-Policy: same-origin` (the browser cuts the link again and the second click opens a second window); or the
+  portal's room path stops being `/r/` + `encodeURIComponent(roomId)` byte for byte (the fragment-only second click holds only
+  while it is). Proved in a real Chromium (lane MW probes `mw-2nd-click`); the
   unit tests use a fake window that refuses what Chromium refuses.
 - **Known limits (the first four are the owner's: PLAN-MVP section 4, backlog):** Element keeps offering "Join" for a call the
   person is in through aqua-meet; "in call" is not shown for it; Element Desktop opens a browser tab per click and keeps no handle,

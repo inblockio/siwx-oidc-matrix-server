@@ -1234,10 +1234,10 @@ index 0000000..3456986
 +});
 diff --git a/apps/web/src/utils/AquaMeetCall.ts b/apps/web/src/utils/AquaMeetCall.ts
 new file mode 100644
-index 0000000..4e4c475
+index 0000000..95494eb
 --- /dev/null
 +++ b/apps/web/src/utils/AquaMeetCall.ts
-@@ -0,0 +1,154 @@
+@@ -0,0 +1,158 @@
 +/*
 +Copyright 2026 inblock.io
 +
@@ -1330,8 +1330,12 @@ index 0000000..4e4c475
 + * A `window.open(url, name)` with the same name and address would reload the portal. The window keeps its link back to
 + * this Element tab (`opener`) on purpose: once the portal is open in it, the browser lets Element assign the
 + * window's address, and find it by name, only while that link exists (cut it and the second click does nothing
-+ * and a second window opens). The price is that a page in that window can send this tab to another address; the
-+ * window's address comes only from the server's Element config (`io.inblock.aqua_meet.url`), so that page is ours.
++ * and a second window opens). The price: any page loaded in that window (the portal, the issuer's sign-in page, and
++ * whatever a script injection on either would run) can send this tab to another address, post messages to this tab
++ * and, through `opener.frames`, to the frames inside it (widgets, the built-in call), and read how many frames it has
++ * and whether it is closed. It cannot read this tab's page or storage and cannot close it. Accepted: the window's
++ * address comes only from the server's Element config (`io.inblock.aqua_meet.url`), the room id is percent-encoded
++ * into one path segment, and the pages in that window are ours and sign in to the same account.
 + * After a reload of Element the handle is gone: `window.open("", name)` returns the window of that name without
 + * navigating it, and the room it shows is read from sessionStorage.
 + */
