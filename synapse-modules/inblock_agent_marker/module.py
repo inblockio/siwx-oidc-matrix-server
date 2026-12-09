@@ -153,7 +153,8 @@ class AgentMarker:
         self._locks: dict[str, defer.DeferredLock] = {}
         self._skipped: set[tuple[str, str]] = set()  # one log line per chat and agent and process
         self._few_people = 0  # marks held back for a chat of fewer than two people (the sweep reports it)
-        # Accounts known to have the flag set: seeded by the start sweep, kept by profile updates.
+        # Accounts known to have the flag set: seeded by the start sweep, kept by profile updates, rebuilt by
+        # each re-check. The visit list only: whether an account is flagged is read from its profile.
         self._flagged: set[str] = set()
         api.register_third_party_rules_callbacks(on_profile_update=self.on_profile_update)
         api.register_spam_checker_callbacks(
@@ -267,7 +268,7 @@ class AgentMarker:
         """A person joined or was invited: write the entries the chat is missing, if it now holds two."""
         for agent in await self._flagged_joined(room_id):
             try:
-                await self.mark(room_id, agent, checked=True)
+                await self.mark(room_id, agent)
             except Exception:
                 logger.exception("agent_marker: marking %s in %s failed", agent, room_id)
 
@@ -292,8 +293,8 @@ class AgentMarker:
         store = self._api._hs.get_datastores().main
         try:
             value = await store.get_profile_field(UserID.from_string(user_id), self._cfg.flag_field)
-        except StoreError:
-            return False
+        except (StoreError, SynapseError):
+            return False  # no profile, or an id that does not parse
         return _is_true(value)
 
     async def _member_event(self, event_id: str) -> tuple[str, str, str] | None:
@@ -363,8 +364,12 @@ class AgentMarker:
         return await self._api.run_db_interaction("agent_marker_flagged_rooms", txn)
 
     async def _is_flagged_account(self, uid: str) -> bool:
-        """True for an account known to carry the flag; a remote account never does (not ours to read)."""
-        return uid in self._flagged or (self._api.is_mine(uid) and await self.is_flagged(uid))
+        """True for an account that carries the flag now: the profile decides, never the set of known accounts.
+
+        A remote account never does (not ours to read); an entry that is not a string (a hand-written list)
+        is not an account.
+        """
+        return isinstance(uid, str) and self._api.is_mine(uid) and await self.is_flagged(uid)
 
     async def holds_two_people(self, room_id: str) -> bool:
         """True when at least two members (join or invite) are not flagged accounts (D8)."""
@@ -510,7 +515,8 @@ class AgentMarker:
         Two or more people: the flagged members missing from the list are written (`mark`).
         Fewer: the flagged entries are taken out (`unmark`). Nothing is written without a change.
         """
-        self._flagged.update(await self.flagged_accounts())  # also the accounts flagged on another worker
+        # Rebuilt, not merged: an account that lost its flag drops out (also one an unflag raced with the read).
+        self._flagged = set(await self.flagged_accounts())  # also the accounts flagged on another worker
         rooms = await self.flagged_rooms()
         marked = unmarked = 0
         size = self._cfg.sweep_batch_size
@@ -539,7 +545,7 @@ class AgentMarker:
         if two:
             wrote = 0
             for agent in agents if members is None else [a for a in agents if a not in members]:
-                wrote += int(await self.mark(room_id, agent, checked=True))
+                wrote += int(await self.mark(room_id, agent))
             return wrote, 0
         if members and [m for m in members if await self._is_flagged_account(m)]:
             return 0, int(await self.unmark(room_id))
@@ -689,6 +695,16 @@ class AgentMarker:
                 break
         if sender is None:
             self._skip(room_id, "unmarking", why)
+            return False
+        # The writer lookup awaited: decide again on what the chat holds now (a remote arrival and an
+        # admin's invite run no hook of ours, a person may have edited the list), then send.
+        if await self.holds_two_people(room_id):
+            return False
+        content, members = self._members_of(await self._api.get_room_state(room_id, [(FM_TYPE, "")]))
+        if not members:
+            return False
+        gone = [m for m in members if await self._is_flagged_account(m)]
+        if not gone:
             return False
         # Entries of unflagged accounts (and of accounts on other servers) and every other key stay.
         content["service_members"] = [m for m in members if m not in gone]
