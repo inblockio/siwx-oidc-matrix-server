@@ -2473,7 +2473,7 @@ It is gated by `io.inblock.aqua_meet`.
 ### 17. `calls-open-in-aqua-meet.patch` - FEATURE, local (owner's ruling 2026-12-08, not an upstream defect; carry while aqua-meet is where calls from Element open)
 
 - **What:** a per-user setting "Calls open in" and, with it on "aqua-meet", one intercept that sends a call click to the
-  aqua-meet portal instead of starting Element's call. 12 files, 1175 lines added and 2 changed, all under `apps/web/src`:
+  aqua-meet portal instead of starting Element's call. 12 files, 1319 lines added and 2 changed, all under `apps/web/src`:
   1. **The intercept** (`stores/RoomViewStore.tsx`, 10 lines with its import, at the top of `viewRoom`). Every place that starts or joins an
      Element call ends in `ViewRoom` with `view_call: true`: the room header's call button (`placeCall`), the header Join
      (same click handlers), the incoming call toast's Join and Expand (`IncomingCallToast`), and the timeline call tile's
@@ -2487,17 +2487,15 @@ It is gated by `io.inblock.aqua_meet`.
      minimise clicks stay Element's). `openCallInAquaMeet(room)` asks it and then opens the window. Neither looks at encryption or at
      the room's server: in an unencrypted room or a room of another server the click opens aqua-meet, which refuses there (wanted,
      PLAN-MVP section 4). The window: ONE window named `aqua-meet-call`, address `<aqua-meet origin>/r/<room id>#from=element&t=<time>`
-     (the portal's entry: microphone on, camera off, chat closed; the flag is in the FRAGMENT). The handle is kept, and the opener
-     of the window is set to null as soon as it is opened or found (the portal sends that window to the issuer's sign-in page, and a
-     page there must not reach `opener.location`; Element does the same for its own popup in `MatrixChat.tsx`; a window that holds the
-     portal is cross-origin and refuses the assignment, it was cut when it was opened). Element knows the room it last sent the window to,
+     (the portal's entry: microphone on, camera off, chat closed; the flag is in the FRAGMENT). The handle is kept, and the window
+     KEEPS its link back to the Element tab (`opener` is not cut; see the trade-off below). Element knows the room it last sent the window to,
      not where the window is now, and cannot read its address, so EVERY click assigns the room's address again with a changed `t`:
      a window that is on that page takes a fragment-only change without a reload (the call goes on, no second presence; the
      portal's router ignores such a change, `isFromElementNudge`), and a window that has gone to another page (the portal's "My
      meetings") loads the room's call. A `window.open` with the same name and address would reload the portal. A click on another
      room points the same window at that room; a closed window is opened again. After a reload of Element the handle is gone:
-     `window.open("", "aqua-meet-call")` returns the window of that name without navigating it, a blank (readable) one is new, one
-     that holds the portal throws on `location.href`, and the room it shows is read from `sessionStorage`
+     `window.open("", "aqua-meet-call")` returns the window of that name without navigating it (only because its link back is kept),
+     a blank (readable) one is new, one that holds the portal throws on `location.href`, and the room it shows is read from `sessionStorage`
      (`io.inblock.aqua_meet_call_room`); with no note the window is pointed at the room (one reload). A blocked window (no user
      activation, a pop-up blocker refusing the blank window and then the address) shows an error dialog (`voip|aqua_meet_blocked_*`)
      and does not start Element's call. Element Desktop denies every `window.open` and opens an address in the system browser, so
@@ -2536,6 +2534,8 @@ It is gated by `io.inblock.aqua_meet`.
   the patch adds it. Unproven on a built webapp until the Dockerfile's marker loop runs in CI.
 - **Order:** after entry 16, last of the Element Web patches. Proved 2026-12-08: on a fresh clone of `v1.12.35` the 17 Element Web
   patches apply in the Dockerfile's order with `git apply`, and the resulting tree (git tree `fd2e6fa21b`) is the authoring tree.
+  Re-proved for the 2026-12-09 regeneration (opener kept, issue 107; doc comment reworded after review, no code line changed): the
+  patch applies with `git apply --check` on the tree of `v1.12.35` + entries 1-16 and gives the authoring tree (git tree `d8341634c5`).
   It shares `RoomViewStore.tsx` and `settings/Settings.tsx` with entry 14 (other places) and `en_EN.json` with entries 1, 3-8, 11, 13-16
   (its two groups, `settings|voip` and `voip`, are changed by no other entry, so a rebase of one of them needs only a context port).
   `VoiceUserSettingsTab.tsx` and the new files are changed by no other entry.
@@ -2545,6 +2545,24 @@ It is gated by `io.inblock.aqua_meet`.
   and the intercept can move out of the source. Remove the patch, its `COPY` and `git apply` lines, the `markers.tsv` row,
   this entry, the README lines and `io.inblock.aqua_meet` from the deployments' `config.json`; an account's stored
   `InBlock.callsOpenIn` is then ignored by stock Element.
+- **Trade-off, the link back to the Element tab (2026-12-09, issue 107; reverses the "opener" review fix of PR 106).** PR 106 cut
+  `window.opener` on the aqua-meet window so that no page in it could reach the Element tab. In a real Chromium that cut made the
+  second click do nothing: once the portal is open in the window it is cross-origin, and a cross-origin window whose opener was
+  cut refuses Element's `win.location.href = ...` with a SecurityError (so no fragment change, no `hashchange`, no window
+  brought forward), and `window.open(url, "aqua-meet-call")` no longer finds the window by name, so a second window opens. With
+  the link kept, the assignment is allowed, `hashchange` fires on the same page and the window comes forward. The price: any
+  page loaded in the aqua-meet window (the portal, the issuer's sign-in page on its own origin, and whatever a script injection on
+  either would run) can send the Element tab to another address (`opener.location = ...`); post messages to the Element tab and,
+  through `opener.frames`, to the frames inside it (widgets, the built-in call); and read how many frames the Element tab has and
+  whether it is closed. It cannot read the Element tab's page or storage and cannot close it. Accepted by the lane head
+  (2026-12-09) because the window's address comes only from the server's Element config (`io.inblock.aqua_meet.url`), the room id
+  is percent-encoded into one path segment, and the pages in that window are ours and sign in to the same account; and without
+  the link the browser does not let Element reach the window a second time. Re-read this if: the portal ever opens a third-party
+  page in that window without leaving it (it does not); Element's host, the portal or the issuer's sign-in page ever sends
+  `Cross-Origin-Opener-Policy: same-origin` (the browser cuts the link again and the second click opens a second window); or the
+  portal's room path stops being `/r/` + `encodeURIComponent(roomId)` byte for byte (the fragment-only second click holds only
+  while it is). Proved in a real Chromium (lane MW probes `mw-2nd-click`); the
+  unit tests use a fake window that refuses what Chromium refuses.
 - **Known limits (the first four are the owner's: PLAN-MVP section 4, backlog):** Element keeps offering "Join" for a call the
   person is in through aqua-meet; "in call" is not shown for it; Element Desktop opens a browser tab per click and keeps no handle,
   so every click there is a new tab; Firefox and Safari may ignore `focus()`. The portal's own one-window lock (aqua-meet issue 26)
@@ -2552,20 +2570,24 @@ It is gated by `io.inblock.aqua_meet`.
   brought forward: the fragment change does not rejoin. The window is brought forward, not asserted in a headless browser. A voice-only call starts in aqua-meet with the camera off like every other: the portal has no
   voice mode.
 - **Coverage:** vitest, run by the `patch-tests` stage on every pull request (the file list comes from the patch's `+++ b/` paths),
-  50 tests, none edits a stock test file: `utils/AquaMeetCall.test.ts` (31: the config parser, the address with its fragment flag,
+  59 tests, none edits a stock test file: `utils/AquaMeetCall.test.ts` (35: the config parser, the address with its fragment flag,
   the window handle across first click, second click, another room, a closed window, a reload of Element, a blocked window, the
-  opener cut on a window opened or found, a second click that re-assigns the same page with a changed fragment only (also within
-  one millisecond), and the decision: starting value, config absent, video room, running call, unencrypted or foreign room,
-  flipping the setting at each click, `wouldOpenCallInAquaMeet` opening nothing), `stores/RoomViewStore.aquaMeet.test.ts` (9: the
+  link back to the Element tab kept on a window opened or found, a second click that re-assigns the same page with a changed
+  fragment only (also within one millisecond), all of it in a fake window that refuses what Chromium refuses (an address change
+  once the opener was cut and the portal is open; no lookup by name of a window whose opener was cut), and the decision: starting value, config absent, video room, running call, unencrypted or foreign room,
+  flipping the setting at each click, `wouldOpenCallInAquaMeet` opening nothing), `stores/RoomViewStore.aquaMeet.test.ts` (14: the
   real store with the dispatcher: no `ElementCall.create` and the room stays on the timeline, two more clicks only focus and
-  change the fragment, Element call, no config key, a video room, a running call, a plain room view, the setting flipped between
+  change the fragment, a second click from each entry point's payload (placeCall, ring toast with video or voice, the call event
+  tile) in the same window with no error and no second window, no aqua-meet window on a second click with Element call or in a
+  video room, Element call, no config key, a video room, a running call, a plain room view, the setting flipped between
   clicks), `client-views/ClientViewGate.aquaMeet.test.ts` (5: a call click that opens aqua-meet leaves the face where it is; Element
   call, no config key, a video room, a running call, an unknown room and the other hand-overs are unchanged),
   `components/views/settings/tabs/user/VoiceUserSettingsTab.aquaMeet.test.tsx` (5: row absent without the key and with an unusable
   address, shown and starting on "Element call", the choice written at the account level, the stored value shown). Written red
-  first for the PR 106 review fixes (opener, fragment, face). **Coverage (rule 2):** Playwright leg in siwx-oidc,
+  first for the PR 106 review fixes (opener, fragment, face), and again for the second-click fix (issue 107: the second click
+  and the lookup by name were red in the Chromium-like fake window while the opener was cut). **Coverage (rule 2):** Playwright leg in siwx-oidc,
   `e2e/element/ew-calls-open-in-aqua-meet.spec.mjs` (EW-AM1, `@ew-p17`: the setting and its starting value, one window with the right
-  address (`#from=element&t=<time>`), name and no link back (`window.opener` null), a second click without a new window, a second
+  address (`#from=element&t=<time>`), name (the link back to Element is kept), a second click without a new window, a second
   request or a reload and with only the fragment changed, a window that left the room's page loading the call again, Element call
   again, a video room; the aqua-meet origin is answered with a stub), skipped without `EW_AM_USER_DIR`; not run before the dev
   deploy. Not covered by either: the window coming to the front, and the ring toast and timeline tile as clicks (they end in the

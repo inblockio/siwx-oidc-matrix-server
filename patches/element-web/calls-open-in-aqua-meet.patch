@@ -371,10 +371,10 @@ index f05c106..335d615 100644
          displayName: _td("settings|voip|allow_p2p"),
 diff --git a/apps/web/src/stores/RoomViewStore.aquaMeet.test.ts b/apps/web/src/stores/RoomViewStore.aquaMeet.test.ts
 new file mode 100644
-index 0000000..5f2f8a6
+index 0000000..4f36f3e
 --- /dev/null
 +++ b/apps/web/src/stores/RoomViewStore.aquaMeet.test.ts
-@@ -0,0 +1,294 @@
+@@ -0,0 +1,360 @@
 +/*
 +Copyright 2026 inblock.io
 +
@@ -545,18 +545,32 @@ index 0000000..5f2f8a6
 +        create = spy(vi.spyOn(ElementCall, "create").mockImplementation(() => void getCall.mockReturnValue(call)));
 +        await setupAsyncStoreWithClient(CallStore.instance, MatrixClientPeg.safeGet());
 +
-+        // the aqua-meet window
++        // the aqua-meet window, with the two rules of Chromium that decide whether a second click works: once it holds
++        // the portal it is cross-origin, and it then refuses an address change if its opener was cut
 +        navigated = [];
 +        focus = vi.fn();
++        let opener: unknown = { the: "Element tab" };
++        let holdsPortal = false;
++        const blocked = (): DOMException => new DOMException("Blocked a frame with another origin", "SecurityError");
 +        const win = {
 +            closed: false,
 +            focus,
++            get opener(): unknown {
++                return opener;
++            },
++            set opener(value: unknown) {
++                if (holdsPortal) throw blocked();
++                opener = value;
++            },
 +            location: {
 +                get href(): string {
++                    if (holdsPortal) throw blocked();
 +                    return "about:blank";
 +                },
 +                set href(value: string) {
++                    if (holdsPortal && opener === null) throw blocked();
 +                    navigated.push(value);
++                    holdsPortal = true;
 +                },
 +            },
 +        };
@@ -598,6 +612,44 @@ index 0000000..5f2f8a6
 +        expect(create).not.toHaveBeenCalled();
 +    });
 +
++    // Every call click in Element ends in the same ViewRoom action; the payloads differ by what each entry point adds
++    // (placeCall: the call button, the header's Join and the ongoing-call tile; the ring toast; the call event tile).
++    const entryPoints: Array<[string, Partial<ViewRoomPayload>]> = [
++        [
++            "the call button, the header's Join and the ongoing-call tile (placeCall)",
++            { voiceOnly: false, skipLobby: undefined },
++        ],
++        ["the ring toast, Join with video", { skipLobby: true, voiceOnly: false }],
++        ["the ring toast, Join with voice", { skipLobby: false, voiceOnly: true }],
++        ["the call event tile in the timeline", {}],
++    ];
++
++    it.each(entryPoints)(
++        "a second click from %s gives the same window a new fragment: no error, no second window",
++        async (_name, extra) => {
++            setting(CALLS_OPEN_IN_AQUA_MEET);
++            const click = async (): Promise<void> => {
++                dis.dispatch<ViewRoomPayload>({
++                    action: Action.ViewRoom,
++                    room_id: roomId,
++                    view_call: true,
++                    metricsTrigger: undefined,
++                    ...extra,
++                });
++                await untilDispatch(Action.ViewRoom, dis);
++            };
++
++            await click();
++            await click();
++
++            expect(open).toHaveBeenCalledTimes(1);
++            expect(navigated.map(pageOf)).toEqual(Array(2).fill(pageOf(aquaMeetRoomUrl(BASE, roomId))));
++            expect(navigated[0].split("#")[1]).not.toBe(navigated[1].split("#")[1]);
++            expect(focus).toHaveBeenCalledTimes(2);
++            expect(create).not.toHaveBeenCalled();
++        },
++    );
++
 +    it("with the setting on Element call (its starting value) the click starts Element's call as before", async () => {
 +        setting(CALLS_OPEN_IN_ELEMENT_CALL);
 +
@@ -636,6 +688,20 @@ index 0000000..5f2f8a6
 +
 +        expect(open).not.toHaveBeenCalled();
 +        expect(create).toHaveBeenCalledTimes(1);
++    });
++
++    it("a second click with the setting on Element call, or in a video room, never touches the aqua-meet window", async () => {
++        setting(CALLS_OPEN_IN_ELEMENT_CALL);
++        await clickCall();
++        await clickCall();
++        setting(CALLS_OPEN_IN_AQUA_MEET);
++        vi.mocked(room.isElementVideoRoom).mockReturnValue(true);
++        await clickCall();
++        await clickCall();
++
++        expect(open).not.toHaveBeenCalled();
++        expect(navigated).toEqual([]);
++        expect(create).toHaveBeenCalled();
 +    });
 +
 +    it("the maximise click of a call this device runs stays Element's", async () => {
@@ -699,10 +765,10 @@ index 5355fd5..5aee122 100644
  
 diff --git a/apps/web/src/utils/AquaMeetCall.test.ts b/apps/web/src/utils/AquaMeetCall.test.ts
 new file mode 100644
-index 0000000..146d98e
+index 0000000..3456986
 --- /dev/null
 +++ b/apps/web/src/utils/AquaMeetCall.test.ts
-@@ -0,0 +1,378 @@
+@@ -0,0 +1,463 @@
 +/*
 +Copyright 2026 inblock.io
 +
@@ -742,33 +808,68 @@ index 0000000..146d98e
 +const ROOM_ID = "!room:server.org";
 +const OTHER_ROOM_ID = "!other:server.org";
 +
-+/** A stand-in for the window `window.open` returns: blank (readable) or holding the portal (cross-origin: href throws). */
-+function fakeWindow(kind: "blank" | "portal"): Window & { navigated: string[]; focus: ReturnType<typeof vi.fn> } {
++type FakeWindow = Window & { navigated: string[]; focus: ReturnType<typeof vi.fn> };
++
++const securityError = (): DOMException => new DOMException("Blocked a frame with another origin", "SecurityError");
++
++/**
++ * A stand-in for the window `window.open` returns, with the two rules of Chromium that decide whether a second click
++ * works (seen in a real Chromium, lane MW cycle 5). A window starts blank and readable; once it was sent to the portal
++ * it is cross-origin: its `opener` and `href` cannot be read or set from here any more, except that `location.href`
++ * may still be assigned as long as the window keeps its link back to the opener. A window whose opener was cut
++ * refuses that assignment with a SecurityError. `kind: "portal"` is a window that already holds the portal.
++ */
++function fakeWindow(kind: "blank" | "portal"): FakeWindow {
 +    const navigated: string[] = [];
 +    let opener: unknown = { the: "Element tab" };
++    let holdsPortal = kind === "portal";
 +    const win = {
 +        closed: false,
 +        navigated,
 +        focus: vi.fn(),
-+        // a window that holds the portal is cross-origin: `opener` cannot be set from here (it was cut when we opened it)
 +        get opener(): unknown {
 +            return opener;
 +        },
 +        set opener(value: unknown) {
-+            if (kind === "portal") throw new DOMException("Blocked a frame", "SecurityError");
++            if (holdsPortal) throw securityError();
 +            opener = value;
 +        },
 +        location: {
 +            get href(): string {
-+                if (kind === "portal") throw new DOMException("Blocked a frame", "SecurityError");
++                if (holdsPortal) throw securityError();
 +                return "about:blank";
 +            },
 +            set href(value: string) {
++                if (holdsPortal && opener === null) throw securityError();
 +                navigated.push(value);
++                holdsPortal = true;
 +            },
 +        },
 +    };
-+    return win as unknown as Window & { navigated: string[]; focus: ReturnType<typeof vi.fn> };
++    return win as unknown as FakeWindow;
++}
++
++/**
++ * `window.open(url, name)` as Chromium answers it: a window of that name that still has its link back to the opener
++ * is found and (with an address) navigated; a window whose opener was cut is not found, a second window opens.
++ * Returns every window it handed out, in order.
++ */
++function chromiumOpen(open: ReturnType<typeof vi.spyOn>): FakeWindow[] {
++    const windows: FakeWindow[] = [];
++    const byName = new Map<string, FakeWindow>();
++    open.mockImplementation((url?: string | URL, name?: string) => {
++        const found = name ? byName.get(name) : undefined;
++        if (found && !found.closed && found.opener !== null) {
++            if (url) found.location.href = String(url);
++            return found;
++        }
++        const win = fakeWindow("blank");
++        windows.push(win);
++        if (name) byName.set(name, win);
++        if (url) win.location.href = String(url);
++        return win;
++    });
++    return windows;
 +}
 +
 +/** An address cut into what a reload depends on (origin, path, query) and the fragment, which a second click may change. */
@@ -845,29 +946,18 @@ index 0000000..146d98e
 +        expect(win.focus).toHaveBeenCalledTimes(1);
 +    });
 +
-+    it("cuts the window's link back to the Element tab, a window it finds and one it opens", () => {
++    it("keeps the window's link back to the Element tab, on a window it opens and on one it finds by name", () => {
++        // without the link Chromium refuses the next address change and no longer finds the window by name
 +        const win = fakeWindow("blank");
-+        open.mockReturnValue(win);
++        open.mockReturnValueOnce(win);
++        openAquaMeetCall(BASE, ROOM_ID);
 +        expect(win.opener).not.toBeNull();
 +
-+        openAquaMeetCall(BASE, ROOM_ID);
-+
-+        expect(win.opener).toBeNull();
-+    });
-+
-+    it("cuts the link back on a window found by name too (a window that refuses it was cut when opened)", () => {
-+        open.mockReturnValueOnce(fakeWindow("blank"));
-+        openAquaMeetCall(BASE, ROOM_ID);
 +        forgetAquaMeetWindow(); // Element reloaded
-+        const existing = fakeWindow("portal"); // cross-origin: assigning `opener` throws
++        const existing = fakeWindow("portal");
 +        open.mockReturnValueOnce(existing);
-+
-+        expect(() => openAquaMeetCall(BASE, ROOM_ID)).not.toThrow();
-+        const readable = fakeWindow("blank"); // a found window that is still readable
-+        forgetAquaMeetWindow();
-+        open.mockReturnValueOnce(readable);
-+        openAquaMeetCall(BASE, OTHER_ROOM_ID);
-+        expect(readable.opener).toBeNull();
++        openAquaMeetCall(BASE, ROOM_ID);
++        expect(existing.opener).not.toBeNull();
 +    });
 +
 +    it("a second click on the same room never reloads the window: it re-assigns the address with a changed fragment only", () => {
@@ -961,6 +1051,67 @@ index 0000000..146d98e
 +        expect(split(open.mock.calls[1][0]).page).toBe(pageOf(ROOM_ID));
 +        expect(split(open.mock.calls[1][0]).hash).toMatch(/^#from=element&t=\d+$/);
 +        expect(open.mock.calls[1][1]).toBe(AQUA_MEET_WINDOW_NAME);
++    });
++
++    describe("the second click, in a window that behaves as Chromium's does", () => {
++        it("the fake refuses what Chromium refuses: an address change after the opener was cut, once the window holds the portal", () => {
++            const win = fakeWindow("blank");
++            win.opener = null;
++            expect(() => (win.location.href = `${BASE}/r/a#from=element&t=1`)).not.toThrow(); // still blank: allowed
++            expect(() => (win.location.href = `${BASE}/r/a#from=element&t=2`)).toThrow(/Blocked a frame/);
++            const linked = fakeWindow("blank");
++            linked.location.href = `${BASE}/r/a#from=element&t=1`;
++            expect(() => (linked.location.href = `${BASE}/r/a#from=element&t=2`)).not.toThrow();
++        });
++
++        it("the second click gives the same window a new fragment: no error, no second window, the window comes forward again", () => {
++            const windows = chromiumOpen(open);
++
++            expect(openAquaMeetCall(BASE, ROOM_ID)).toBe("opened");
++            expect(openAquaMeetCall(BASE, ROOM_ID)).toBe("focused");
++            expect(openAquaMeetCall(BASE, ROOM_ID)).toBe("focused");
++
++            expect(open).toHaveBeenCalledTimes(1);
++            expect(windows).toHaveLength(1);
++            expect(pages(windows[0].navigated)).toEqual(Array(3).fill(pageOf(ROOM_ID)));
++            const hashes = windows[0].navigated.map((u) => split(u).hash);
++            expect(new Set(hashes).size).toBe(3);
++            hashes.forEach((h) => expect(h).toMatch(/^#from=element&t=\d+$/));
++            expect(windows[0].focus).toHaveBeenCalledTimes(3);
++        });
++
++        it("the second click on another room points the same window at that room: no second window", () => {
++            const windows = chromiumOpen(open);
++
++            openAquaMeetCall(BASE, ROOM_ID);
++            expect(openAquaMeetCall(BASE, OTHER_ROOM_ID)).toBe("opened");
++
++            expect(windows).toHaveLength(1);
++            expect(pages(windows[0].navigated)).toEqual([pageOf(ROOM_ID), pageOf(OTHER_ROOM_ID)]);
++        });
++
++        it("after a reload of Element the window of that name is found again and gets the new fragment: no second window", () => {
++            const windows = chromiumOpen(open);
++            openAquaMeetCall(BASE, ROOM_ID);
++            forgetAquaMeetWindow(); // Element reloaded: module state gone, sessionStorage kept
++
++            expect(openAquaMeetCall(BASE, ROOM_ID)).toBe("focused");
++
++            expect(windows).toHaveLength(1);
++            expect(pages(windows[0].navigated)).toEqual([pageOf(ROOM_ID), pageOf(ROOM_ID)]);
++            expect(windows[0].focus).toHaveBeenCalledTimes(2);
++        });
++
++        it("a window the person closed is replaced by a new one at the next click", () => {
++            const windows = chromiumOpen(open);
++            openAquaMeetCall(BASE, ROOM_ID);
++            (windows[0] as { closed: boolean }).closed = true;
++
++            expect(openAquaMeetCall(BASE, ROOM_ID)).toBe("opened");
++
++            expect(windows).toHaveLength(2);
++            expect(pages(windows[1].navigated)).toEqual([pageOf(ROOM_ID)]);
++        });
 +    });
 +});
 +
@@ -1083,10 +1234,10 @@ index 0000000..146d98e
 +});
 diff --git a/apps/web/src/utils/AquaMeetCall.ts b/apps/web/src/utils/AquaMeetCall.ts
 new file mode 100644
-index 0000000..aa49c89
+index 0000000..95494eb
 --- /dev/null
 +++ b/apps/web/src/utils/AquaMeetCall.ts
-@@ -0,0 +1,165 @@
+@@ -0,0 +1,158 @@
 +/*
 +Copyright 2026 inblock.io
 +
@@ -1166,19 +1317,6 @@ index 0000000..aa49c89
 +    }
 +}
 +
-+/**
-+ * Cut the window's link back to this Element tab: the portal signs in at another origin inside that window, and a
-+ * page there must not reach `opener.location`. Works while the window is still blank (ours); a window that holds
-+ * the portal is cross-origin and refuses, but it was cut when it was opened (Element does the same in MatrixChat).
-+ */
-+function cutOpener(win: Window): void {
-+    try {
-+        win.opener = null;
-+    } catch {
-+        /* cross-origin: cut when it was opened */
-+    }
-+}
-+
 +/** Forget the window handle (tests; the browser keeps the window itself). */
 +export function forgetAquaMeetWindow(): void {
 +    opened = null;
@@ -1189,9 +1327,17 @@ index 0000000..aa49c89
 + * to, not where the window is now (the person may have gone to "My meetings"), and cannot read its address. So every
 + * click assigns the room's address again with a fragment that has changed: a window on that page takes a fragment
 + * change without a reload (the call goes on, no second presence), a window that has left the page loads the room's call.
-+ * A `window.open(url, name)` with the same name and address would reload the portal. After a reload of Element the
-+ * handle is gone: `window.open("", name)` returns the window of that name without navigating it, and the room it
-+ * shows is read from sessionStorage.
++ * A `window.open(url, name)` with the same name and address would reload the portal. The window keeps its link back to
++ * this Element tab (`opener`) on purpose: once the portal is open in it, the browser lets Element assign the
++ * window's address, and find it by name, only while that link exists (cut it and the second click does nothing
++ * and a second window opens). The price: any page loaded in that window (the portal, the issuer's sign-in page, and
++ * whatever a script injection on either would run) can send this tab to another address, post messages to this tab
++ * and, through `opener.frames`, to the frames inside it (widgets, the built-in call), and read how many frames it has
++ * and whether it is closed. It cannot read this tab's page or storage and cannot close it. Accepted: the window's
++ * address comes only from the server's Element config (`io.inblock.aqua_meet.url`), the room id is percent-encoded
++ * into one path segment, and the pages in that window are ours and sign in to the same account.
++ * After a reload of Element the handle is gone: `window.open("", name)` returns the window of that name without
++ * navigating it, and the room it shows is read from sessionStorage.
 + */
 +export function openAquaMeetCall(baseUrl: string, roomId: string): OpenResult {
 +    let win: Window | null = opened && !opened.win.closed ? opened.win : null;
@@ -1204,12 +1350,10 @@ index 0000000..aa49c89
 +            // polish). A pop-up blocker refuses both as well.
 +            const other = window.open(aquaMeetRoomUrl(baseUrl, roomId, nextStamp()), AQUA_MEET_WINDOW_NAME);
 +            if (!other) return "blocked";
-+            cutOpener(other);
 +            opened = { win: other, roomId };
 +            rememberRoom(roomId);
 +            return "opened";
 +        }
-+        cutOpener(win);
 +        shownRoom = isBlank(win) ? null : lastRoom();
 +    }
 +    win.location.href = aquaMeetRoomUrl(baseUrl, roomId, nextStamp());
