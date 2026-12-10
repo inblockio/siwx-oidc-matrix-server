@@ -1,8 +1,122 @@
+diff --git a/apps/web/src/components/structures/auth/SetupEncryptionBody.tsx b/apps/web/src/components/structures/auth/SetupEncryptionBody.tsx
+index 67d9f0e..8370d24 100644
+--- a/apps/web/src/components/structures/auth/SetupEncryptionBody.tsx
++++ b/apps/web/src/components/structures/auth/SetupEncryptionBody.tsx
+@@ -11,7 +11,7 @@ import { type KeyBackupInfo, type VerificationRequest } from "matrix-js-sdk/src/
+ import { logger } from "matrix-js-sdk/src/logger";
+ import DevicesIcon from "@vector-im/compound-design-tokens/assets/web/icons/devices";
+ import LockIcon from "@vector-im/compound-design-tokens/assets/web/icons/lock-solid";
+-import { Button, Tooltip } from "@vector-im/compound-web";
++import { Alert, Button, Tooltip } from "@vector-im/compound-web";
+ 
+ import { _t } from "../../../languageHandler";
+ import { MatrixClientPeg } from "../../../MatrixClientPeg";
+@@ -253,6 +253,15 @@ export default class SetupEncryptionBody extends React.Component<IProps, IState>
+                             </ExternalLink>
+                         </span>
+                     </EncryptionCardEmphasisedContent>
++                    {store.verificationTimeout && (
++                        <Alert
++                            type="critical"
++                            data-testid="setup-encryption-busy-timeout"
++                            title={_t("encryption|verification|busy_timeout_title")}
++                        >
++                            {_t("encryption|verification|busy_timeout_description")}
++                        </Alert>
++                    )}
+                     <EncryptionCardButtons>
+                         {verifyButton}
+                         {useRecoveryKeyButton}
+diff --git a/apps/web/src/i18n/strings/en_EN.json b/apps/web/src/i18n/strings/en_EN.json
+index 5364029..e43e3b6 100644
+--- a/apps/web/src/i18n/strings/en_EN.json
++++ b/apps/web/src/i18n/strings/en_EN.json
+@@ -1016,6 +1016,8 @@
+                 "skip_verification": "Skip verification for now",
+                 "verify_this_device": "Verify this device"
+             },
++            "busy_timeout_description": "Verification took too long to finish syncing your encryption keys. Try again, or sign out and sign back in.",
++            "busy_timeout_title": "Verification did not finish in time",
+             "cancelled_verification": "Either the request timed out, the request was denied, or there was a verification mismatch.",
+             "cancelling": "Cancelling…",
+             "cant_confirm": "Can't confirm?",
+diff --git a/apps/web/src/stores/SetupEncryptionStore.test.ts b/apps/web/src/stores/SetupEncryptionStore.test.ts
+index 9d58d69..5790338 100644
+--- a/apps/web/src/stores/SetupEncryptionStore.test.ts
++++ b/apps/web/src/stores/SetupEncryptionStore.test.ts
+@@ -15,7 +15,7 @@ import { type CryptoApi, DeviceVerificationStatus } from "matrix-js-sdk/src/cryp
+ import { emitPromise, stubClient, tearDownAfterTest } from "test-utils";
+ 
+ import { accessSecretStorage } from "../SecurityManager";
+-import { SetupEncryptionStore } from "./SetupEncryptionStore";
++import { Phase, SetupEncryptionStore } from "./SetupEncryptionStore";
+ 
+ vi.mock("../SecurityManager", () => ({
+     accessSecretStorage: vi.fn(),
+@@ -153,5 +153,33 @@ describe("SetupEncryptionStore", () => {
+ 
+             await expect(dehydrationPromise).resolves.toBeUndefined();
+         });
++
++        it("transitions out of Phase.Busy to Phase.Intro with verificationTimeout after 10s poll exhaustion", async () => {
++            vi.useFakeTimers();
++            try {
++                mockSecretStorage.isStored.mockResolvedValue({ sskeyid: {} as SecretStorageKeyDescriptionAesV1 });
++                mockCrypto.getUserDeviceInfo.mockResolvedValue(new Map());
++                mockCrypto.getCrossSigningKeyId.mockResolvedValue(null);
++                vi.mocked(accessSecretStorage).mockImplementation(async (func?: () => Promise<void>) => {
++                    await func!();
++                });
++
++                setupEncryptionStore.start();
++                await emitPromise(setupEncryptionStore, "update");
++
++                await setupEncryptionStore.usePassPhrase();
++                expect(setupEncryptionStore.phase).toBe(Phase.Busy);
++                expect(setupEncryptionStore.verificationTimeout).toBe(false);
++
++                // Exhaust the 20 x 500ms poll window without cross-signing becoming ready.
++                await vi.advanceTimersByTimeAsync(11_000);
++
++                // Never wedged in buttonless Phase.Busy and never falsely Phase.Done.
++                expect(setupEncryptionStore.phase).toBe(Phase.Intro);
++                expect(setupEncryptionStore.verificationTimeout).toBe(true);
++            } finally {
++                vi.useRealTimers();
++            }
++        });
+     });
+ });
 diff --git a/apps/web/src/stores/SetupEncryptionStore.ts b/apps/web/src/stores/SetupEncryptionStore.ts
-index 9e324b6..866009f 100644
+index ec55fd5..141db52 100644
 --- a/apps/web/src/stores/SetupEncryptionStore.ts
 +++ b/apps/web/src/stores/SetupEncryptionStore.ts
-@@ -161,6 +161,14 @@ export class SetupEncryptionStore extends EventEmitter {
+@@ -47,6 +47,8 @@ export class SetupEncryptionStore extends EventEmitter {
+     // Descriptor of the key that the secrets we want are encrypted with
+     public keyInfo: SecretStorage.SecretStorageKeyDescription | null = null;
+     public hasDevicesToVerifyAgainst?: boolean;
++    /** Set when the post-verification 10s cross-signing readiness poll expires without becoming ready. */
++    public verificationTimeout = false;
+ 
+     public static sharedInstance(): SetupEncryptionStore {
+         if (!window.mxSetupEncryptionStore) window.mxSetupEncryptionStore = new SetupEncryptionStore();
+@@ -59,6 +61,7 @@ export class SetupEncryptionStore extends EventEmitter {
+         }
+         this.started = true;
+         this.phase = Phase.Loading;
++        this.verificationTimeout = false;
+ 
+         const cli = MatrixClientPeg.safeGet();
+         cli.on(CryptoEvent.VerificationRequestReceived, this.onVerificationRequest);
+@@ -114,6 +117,7 @@ export class SetupEncryptionStore extends EventEmitter {
+ 
+     public async usePassPhrase(): Promise<void> {
+         logger.debug("SetupEncryptionStore.usePassphrase");
++        this.verificationTimeout = false;
+         this.phase = Phase.Busy;
+         this.emit("update");
+         try {
+@@ -151,6 +155,14 @@ export class SetupEncryptionStore extends EventEmitter {
                  logger.debug("SetupEncryptionStore.usePassphrase: done");
                  this.phase = Phase.Done;
                  this.emit("update");
@@ -17,8 +131,19 @@ index 9e324b6..866009f 100644
              }
          } catch (e) {
              if (e instanceof AccessCancelledError) {
-@@ -201,7 +209,44 @@ export class SetupEncryptionStore extends EventEmitter {
+@@ -168,6 +180,7 @@ export class SetupEncryptionStore extends EventEmitter {
+         if (userId !== MatrixClientPeg.safeGet().getSafeUserId()) return;
+         const publicKeysTrusted = await MatrixClientPeg.safeGet().getCrypto()?.getCrossSigningKeyId();
+         if (publicKeysTrusted) {
++            this.verificationTimeout = false;
+             this.phase = Phase.Done;
+             this.emit("update");
+         }
+@@ -189,8 +202,53 @@ export class SetupEncryptionStore extends EventEmitter {
+             // cross signing to be ready to use, so wait for the user trust status to
+             // change (or change to DONE if it's already ready).
              const publicKeysTrusted = await MatrixClientPeg.safeGet().getCrypto()?.getCrossSigningKeyId();
++            this.verificationTimeout = false;
              this.phase = publicKeysTrusted ? Phase.Done : Phase.Busy;
              this.emit("update");
 +            if (!publicKeysTrusted) {
@@ -51,14 +176,20 @@ index 9e324b6..866009f 100644
 +            if (!this.started || this.phase !== Phase.Busy) return;
 +            const keyId = await MatrixClientPeg.safeGet().getCrypto()?.getCrossSigningKeyId();
 +            if (keyId) {
++                this.verificationTimeout = false;
 +                this.phase = Phase.Done;
 +                this.emit("update");
 +                return;
 +            }
-         }
-+        // Still not ready after ~10s. Leave the phase alone: Busy is the honest state, and
-+        // silently forcing Done would claim a verification we cannot confirm.
++        }
++        // Still not ready after ~10s. Never claim Done (unconfirmed) AND never remain in
++        // buttonless Phase.Busy forever (ClientWindow.tla NoWedgedBusy): return to Phase.Intro
++        // with an explicit timeout warning so Retry / Reset / Sign out controls are restored.
 +        logger.warn("SetupEncryptionStore: cross-signing not ready 10s after verification completed");
++        if (this.started && this.phase === Phase.Busy) {
++            this.verificationTimeout = true;
++            this.phase = Phase.Intro;
++            this.emit("update");
+         }
      };
  
-     public skip(): void {

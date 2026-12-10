@@ -1,8 +1,49 @@
+diff --git a/apps/web/src/components/structures/MatrixChat.test.tsx b/apps/web/src/components/structures/MatrixChat.test.tsx
+index 8dac065..4beabbf 100644
+--- a/apps/web/src/components/structures/MatrixChat.test.tsx
++++ b/apps/web/src/components/structures/MatrixChat.test.tsx
+@@ -122,6 +122,8 @@ function createMockCrypto(): CryptoApi {
+         isDehydrationSupported: vi.fn().mockReturnValue(false),
+         getDeviceVerificationStatus: vi.fn().mockResolvedValue({ signedByOwner: true } as DeviceVerificationStatus),
+         isCrossSigningReady: vi.fn().mockReturnValue(false),
++        // Read by force-first-device-recovery.patch; true leaves the stock gate (cross-signing alone).
++        isSecretStorageReady: vi.fn().mockResolvedValue(true),
+         requestOwnUserVerification: vi.fn().mockResolvedValue({ cancel: vi.fn(), on: vi.fn() }),
+     } as any;
+ }
+@@ -190,6 +192,9 @@ describe("<MatrixChat />", () => {
+         setGuest: vi.fn(),
+         setNotifTimelineSet: vi.fn(),
+         getAccountData: vi.fn(),
++        // Read by force-first-device-recovery.patch: with force_verification on, its gate probes the server for
++        // 4S via client.http before deciding, also for a client with no crypto (the result is the same as stock).
++        http: { authedRequest: vi.fn().mockResolvedValue(null) },
+         doesServerSupportUnstableFeature: vi.fn().mockResolvedValue(false),
+         getDevices: vi.fn().mockResolvedValue({ devices: [] }),
+         getProfileInfo: vi.fn().mockResolvedValue({
+@@ -200,6 +205,8 @@ describe("<MatrixChat />", () => {
+         getCrypto: vi.fn().mockReturnValue({
+             getVerificationRequestsToDeviceInProgress: vi.fn().mockReturnValue([]),
+             isCrossSigningReady: vi.fn().mockReturnValue(false),
++            // Read by force-first-device-recovery.patch; true leaves the stock gate (cross-signing alone).
++            isSecretStorageReady: vi.fn().mockResolvedValue(true),
+             isDehydrationSupported: vi.fn().mockReturnValue(false),
+             getUserDeviceInfo: vi.fn().mockReturnValue(new Map()),
+             getUserVerificationStatus: vi.fn().mockResolvedValue(new UserVerificationStatus(false, false, false)),
+@@ -1572,6 +1579,8 @@ describe("<MatrixChat />", () => {
+                     resetKeyBackup: vi.fn(),
+                     isEncryptionEnabledInRoom: vi.fn().mockResolvedValue(false),
+                     checkKeyBackupAndEnable: vi.fn().mockResolvedValue(null),
++                    // Read by force-first-device-recovery.patch; true leaves the stock gate (cross-signing alone).
++                    isSecretStorageReady: vi.fn().mockResolvedValue(true),
+                     isDehydrationSupported: vi.fn().mockReturnValue(false),
+                 };
+                 loginClient.getCrypto.mockReturnValue(mockCrypto as any);
 diff --git a/apps/web/src/components/structures/MatrixChat.tsx b/apps/web/src/components/structures/MatrixChat.tsx
-index a424b40..f2ab0ca 100644
+index fe00090..400af81 100644
 --- a/apps/web/src/components/structures/MatrixChat.tsx
 +++ b/apps/web/src/components/structures/MatrixChat.tsx
-@@ -36,6 +36,7 @@ import { type IMatrixClientCreds } from "../../utils/createMatrixClient";
+@@ -45,6 +45,7 @@ import { type IMatrixClientCreds } from "../../utils/createMatrixClient";
  import { MatrixClientPeg } from "../../MatrixClientPeg";
  import PlatformPeg from "../../PlatformPeg";
  import SdkConfig, { type ConfigOptions } from "../../SdkConfig";
@@ -10,7 +51,7 @@ index a424b40..f2ab0ca 100644
  import dis from "../../dispatcher/dispatcher";
  import Modal from "../../Modal";
  import { showRoomInviteDialog, showStartChatInviteDialog } from "../../RoomInvite";
-@@ -1377,8 +1378,49 @@ export default class MatrixChat extends React.PureComponent<IProps, IState> {
+@@ -1395,8 +1396,49 @@ export default class MatrixChat extends React.PureComponent<IProps, IState> {
  
          const crypto = client.getCrypto();
          const crossSigningReady = await crypto?.isCrossSigningReady();
@@ -61,8 +102,25 @@ index a424b40..f2ab0ca 100644
      }
  
      /**
-@@ -2155,13 +2197,82 @@ export default class MatrixChat extends React.PureComponent<IProps, IState> {
+@@ -1849,7 +1891,10 @@ export default class MatrixChat extends React.PureComponent<IProps, IState> {
+                 await this.firstSyncPromise.promise;
+             }
  
+-            if (shouldForceVerification) {
++            // Re-evaluate after initial sync so a cold pre-sync probe never bounces a
++            // restored or already-verified session back into COMPLETE_SECURITY.
++            const forceAfterSync = shouldForceVerification && (await this.shouldForceVerification());
++            if (forceAfterSync) {
+                 this.setStateForNewView({ view: Views.COMPLETE_SECURITY });
+             } else {
+                 this.onShowPostLoginScreen();
+@@ -2196,18 +2241,106 @@ export default class MatrixChat extends React.PureComponent<IProps, IState> {
+         this.onShowPostLoginScreen();
+     };
+ 
++    /** Single-modal mutex for forced recovery setup (prevents stacked modal occlusion). */
++    private forceRecoveryInFlight = false;
++
      /** Called when {@link Views.E2E_SETUP} or {@link Views.COMPLETE_SECURITY} have completed. */
      private onCompleteSecurityE2eSetupFinished = async (): Promise<void> => {
 -        const forceVerify = await this.shouldForceVerification();
@@ -70,90 +128,246 @@ index a424b40..f2ab0ca 100644
 -            const isVerified = await MatrixClientPeg.safeGet().getCrypto()?.isCrossSigningReady();
 -            if (!isVerified) {
 -                // We must verify but we haven't yet verified - don't continue logging in
-+        if (await this.shouldForceVerification()) {
-+            const cli = MatrixClientPeg.safeGet();
-+            const crypto = cli.getCrypto();
-+            const crossSigningReady = await crypto?.isCrossSigningReady();
-+            if (!crossSigningReady) {
-+                // We must verify but cross-signing isn't ready yet - don't continue logging in.
-                 return;
-             }
-+
-+            // Cross-signing is ready but `shouldForceVerification` is still true, which means
-+            // secret storage (4S) has not been set up. The transparent InitialCryptoSetup
-+            // (E2E_SETUP) deliberately does not create a recovery key, and the COMPLETE_SECURITY
-+            // body only offers device-to-device verification / existing-recovery-key entry - it
-+            // cannot mint a recovery key on a lone first device. Drive Element's recovery-key
-+            // creation flow until a recovery key exists, or let the user sign out - we must never
-+            // trap them on the (now inert) setup screen if they cancel.
-+            let recoverySetUp = false;
-+            while (!recoverySetUp) {
-+                try {
-+                    // Distinguish "4S genuinely absent" (must create a recovery key) from "4S
-+                    // exists server-side but isn't unlocked on this device" (must unlock, never
-+                    // reset - resetting orphans the user's existing recovery key and message-key
-+                    // backup). Recompute every pass so a retry after a partial attempt still
-+                    // does the right thing.
-+                    //
-+                    // Probe the server with a RAW authed GET: both secretStorage.hasKey()
-+                    // and getAccountDataFromServer() resolve from the LOCAL account_data
-+                    // cache on session restore (the SDK short-circuits once the persisted
-+                    // store reports initial-sync complete), and a cold false here would
-+                    // mean forceReset:true - silently minting a new 4S key and orphaning
-+                    // the existing recovery key and message-key backup.
-+                    //
-+                    // Note the fallback direction is the OPPOSITE of the gate's. The gate fails
-+                    // toward `false` because that merely enforces the wizard - inconvenient but
-+                    // recoverable. Here `false` triggers an IRREVERSIBLE reset, so an
-+                    // indeterminate probe must assume 4S EXISTS and unlock instead. Assuming
-+                    // existence when there is none costs a failed unlock and another loop pass
-+                    // (or sign-out); assuming absence when 4S exists destroys message history.
-+                    // Never take the destructive branch on uncertainty.
-+                    const hasExisting4S = await cli.http
-+                        .authedRequest(
-+                            "GET" as any,
-+                            "/user/" + encodeURIComponent(cli.getSafeUserId()) + "/account_data/m.secret_storage.default_key",
-+                        )
-+                        .then((r: any) => !!r?.key)
-+                        .catch((e: any) => e?.errcode !== "M_NOT_FOUND");
-+                    await accessSecretStorage(async () => {}, { forceReset: !hasExisting4S });
-+                    // Re-check readiness inside the try: if a transient crypto error throws here
-+                    // too, fall through to the Retry/Sign out choice rather than escaping as an
-+                    // unhandled rejection (this handler is fire-and-forget) that would re-strand
-+                    // the user on the inert setup screen.
-+                    recoverySetUp = !(await this.shouldForceVerification());
-+                } catch (e) {
-+                    logger.warn("Forced recovery-key setup was not completed", e);
-+                    recoverySetUp = false;
+-                return;
+-            }
++        if (this.forceRecoveryInFlight || Modal.hasDialogs()) {
++            logger.debug("onCompleteSecurityE2eSetupFinished: skipped while another modal or recovery flow is active");
++            return;
+         }
++        this.forceRecoveryInFlight = true;
++        try {
++            if (await this.shouldForceVerification()) {
++                const cli = MatrixClientPeg.safeGet();
++                const crypto = cli.getCrypto();
++                let crossSigningReady = await crypto?.isCrossSigningReady();
++                // Allow brief settling right after Done before deciding verification did not finish.
++                for (let attempt = 0; !crossSigningReady && attempt < 3; attempt++) {
++                    await new Promise((resolve) => setTimeout(resolve, 50));
++                    crossSigningReady = await crypto?.isCrossSigningReady();
 +                }
-+
-+                if (recoverySetUp) break;
-+
-+                // Recovery still isn't set up - the user cancelled, or the attempt failed. Rather
-+                // than silently stranding them on the inert setup screen, force an explicit choice:
-+                // try again, or sign out. Any dismissal of this dialog (cancel/Esc/background) is
-+                // treated as "sign out", so the requirement cannot be slipped past, and the user
-+                // can never be trapped with no way forward.
-+                const { finished } = Modal.createDialog(QuestionDialog, {
-+                    title: _t("encryption|force_recovery_setup_title"),
-+                    description: _t("encryption|force_recovery_setup_description"),
-+                    button: _t("action|retry"),
-+                    cancelButton: _t("action|logout"),
-+                });
-+                const [retry] = await finished;
-+                if (!retry) {
-+                    dis.dispatch({ action: "logout" });
++                if (!crossSigningReady) {
++                    // We must verify but cross-signing isn't ready yet - don't continue logging in.
 +                    return;
 +                }
-+            }
-         }
  
-         this.onShowPostLoginScreen();
+-        this.onShowPostLoginScreen();
++                // Cross-signing is ready but `shouldForceVerification` is still true, which means
++                // secret storage (4S) has not been set up. The transparent InitialCryptoSetup
++                // (E2E_SETUP) deliberately does not create a recovery key, and the COMPLETE_SECURITY
++                // body only offers device-to-device verification / existing-recovery-key entry - it
++                // cannot mint a recovery key on a lone first device. Drive Element's recovery-key
++                // creation flow until a recovery key exists, or let the user sign out - we must never
++                // trap them on the (now inert) setup screen if they cancel.
++                let recoverySetUp = false;
++                while (!recoverySetUp) {
++                    try {
++                        // Distinguish "4S genuinely absent" (must create a recovery key) from "4S
++                        // exists server-side but isn't unlocked on this device" (must unlock, never
++                        // reset - resetting orphans the user's existing recovery key and message-key
++                        // backup). Recompute every pass so a retry after a partial attempt still
++                        // does the right thing.
++                        //
++                        // Probe the server with a RAW authed GET: both secretStorage.hasKey()
++                        // and getAccountDataFromServer() resolve from the LOCAL account_data
++                        // cache on session restore (the SDK short-circuits once the persisted
++                        // store reports initial-sync complete), and a cold false here would
++                        // mean forceReset:true - silently minting a new 4S key and orphaning
++                        // the existing recovery key and message-key backup.
++                        //
++                        // Note the fallback direction is the OPPOSITE of the gate's. The gate fails
++                        // toward `false` because that merely enforces the wizard - inconvenient but
++                        // recoverable. Here `false` triggers an IRREVERSIBLE reset, so an
++                        // indeterminate probe must assume 4S EXISTS and unlock instead. Assuming
++                        // existence when there is none costs a failed unlock and another loop pass
++                        // (or sign-out); assuming absence when 4S exists destroys message history.
++                        // Never take the destructive branch on uncertainty.
++                        const hasExisting4S = await cli.http
++                            .authedRequest(
++                                "GET" as any,
++                                "/user/" +
++                                    encodeURIComponent(cli.getSafeUserId()) +
++                                    "/account_data/m.secret_storage.default_key",
++                            )
++                            .then((r: any) => !!r?.key)
++                            .catch((e: any) => e?.errcode !== "M_NOT_FOUND");
++                        await accessSecretStorage(async () => {}, { forceReset: !hasExisting4S });
++                        // Re-check readiness inside the try: if a transient crypto error throws here
++                        // too, fall through to the Retry/Sign out choice rather than escaping as an
++                        // unhandled rejection (this handler is fire-and-forget) that would re-strand
++                        // the user on the inert setup screen.
++                        recoverySetUp = !(await this.shouldForceVerification());
++                    } catch (e) {
++                        logger.warn("Forced recovery-key setup was not completed", e);
++                        recoverySetUp = false;
++                    }
++
++                    if (recoverySetUp) break;
++
++                    // Recovery still isn't set up - the user cancelled, or the attempt failed. Rather
++                    // than silently stranding them on the inert setup screen, force an explicit choice:
++                    // try again, or sign out. Any dismissal of this dialog (cancel/Esc/background) is
++                    // treated as "sign out", so the requirement cannot be slipped past, and the user
++                    // can never be trapped with no way forward.
++                    const { finished } = Modal.createDialog(QuestionDialog, {
++                        title: _t("encryption|force_recovery_setup_title"),
++                        description: _t("encryption|force_recovery_setup_description"),
++                        button: _t("action|retry"),
++                        cancelButton: _t("action|logout"),
++                    });
++                    const [retry] = await finished;
++                    if (!retry) {
++                        dis.dispatch({ action: "logout" });
++                        return;
++                    }
++                }
++            }
++
++            this.onShowPostLoginScreen();
++        } finally {
++            this.forceRecoveryInFlight = false;
++        }
+     };
+ 
+     private getFragmentAfterLogin(): string {
+diff --git a/apps/web/src/components/views/settings/encryption/ResetIdentityBody.tsx b/apps/web/src/components/views/settings/encryption/ResetIdentityBody.tsx
+index b09d20c..2c5be87 100644
+--- a/apps/web/src/components/views/settings/encryption/ResetIdentityBody.tsx
++++ b/apps/web/src/components/views/settings/encryption/ResetIdentityBody.tsx
+@@ -11,7 +11,8 @@ import Devices from "@vector-im/compound-design-tokens/assets/web/icons/devices"
+ import Group from "@vector-im/compound-design-tokens/assets/web/icons/group";
+ import UserProfileSolid from "@vector-im/compound-design-tokens/assets/web/icons/user-profile-solid";
+ import VisibilityOff from "@vector-im/compound-design-tokens/assets/web/icons/visibility-off";
+-import React, { type JSX, useState } from "react";
++import React, { type JSX, useEffect, useState } from "react";
++import { logger } from "matrix-js-sdk/src/logger";
+ 
+ import { _t } from "../../../../languageHandler";
+ import { EncryptionCard } from "./EncryptionCard";
+@@ -75,6 +76,27 @@ export function ResetIdentityBody({ onCancelClick, onReset, variant }: ResetIden
+     // After the user clicks "Continue", we disable the button so it can't be
+     // clicked again, and warn the user not to close the window.
+     const [inProgress, setInProgress] = useState(false);
++    const [resetError, setResetError] = useState(false);
++    // Quantified loss preview (CryptoResetQR.tla): when a server key backup exists,
++    // surface the backed-up session count before confirming a destructive reset.
++    const [backupCount, setBackupCount] = useState<number | null>(null);
++
++    useEffect(() => {
++        let cancelled = false;
++        if (!destructiveForVariant(variant)) return;
++        void matrixClient
++            .getCrypto()
++            ?.getKeyBackupInfo()
++            .then((info) => {
++                if (!cancelled && info && typeof info.count === "number") {
++                    setBackupCount(info.count);
++                }
++            })
++            .catch(() => {});
++        return () => {
++            cancelled = true;
++        };
++    }, [matrixClient, variant]);
+ 
+     return (
+         <EncryptionCard
+@@ -108,18 +130,39 @@ export function ResetIdentityBody({ onCancelClick, onReset, variant }: ResetIden
+                     </VisualList>
+                 )}
+                 {variant === "compromised" && <span>{_t("settings|encryption|advanced|breadcrumb_warning")}</span>}
++                {backupCount !== null && (
++                    <span data-testid="reset-identity-backup-loss-preview">
++                        {_t("settings|encryption|advanced|reset_backup_loss_count", { count: backupCount })}
++                    </span>
++                )}
+             </EncryptionCardEmphasisedContent>
+             {alertForVariant(variant)}
++            {resetError && (
++                <Alert
++                    className="mx_AlertNoIcon"
++                    type="critical"
++                    data-testid="reset-identity-error-alert"
++                    title={_t("settings|encryption|advanced|reset_failed_retry")}
++                />
++            )}
+             <EncryptionCardButtons>
+                 <Button
+                     destructive={destructiveForVariant(variant)}
+                     disabled={inProgress}
+                     onClick={async () => {
+                         setInProgress(true);
+-                        await matrixClient
+-                            .getCrypto()
+-                            ?.resetEncryption((makeRequest) => uiAuthCallback(matrixClient, makeRequest));
+-                        onReset();
++                        setResetError(false);
++                        try {
++                            await matrixClient
++                                .getCrypto()
++                                ?.resetEncryption((makeRequest) => uiAuthCallback(matrixClient, makeRequest));
++                            onReset();
++                        } catch (e) {
++                            logger.warn("ResetIdentityBody: identity reset failed or cancelled", e);
++                            setResetError(true);
++                        } finally {
++                            setInProgress(false);
++                        }
+                     }}
+                 >
+                     {inProgress ? (
+diff --git a/apps/web/src/components/views/settings/encryption/ResetIdentityPanel.test.tsx b/apps/web/src/components/views/settings/encryption/ResetIdentityPanel.test.tsx
+index b0cd19c..5de1273 100644
+--- a/apps/web/src/components/views/settings/encryption/ResetIdentityPanel.test.tsx
++++ b/apps/web/src/components/views/settings/encryption/ResetIdentityPanel.test.tsx
+@@ -66,4 +66,43 @@ describe("<ResetIdentityPanel />", () => {
+         );
+         expect(asFragment()).toMatchSnapshot();
+     });
++
++    it("shows quantified backup key loss preview when server key backup exists", async () => {
++        vi.spyOn(matrixClient.getCrypto()!, "getKeyBackupInfo").mockResolvedValue({
++            algorithm: "m.megolm_backup.v1.curve25519-aes-sha2",
++            auth_data: { public_key: "pub" },
++            count: 42,
++            etag: "1",
++            version: "1",
++        });
++
++        render(
++            <ResetIdentityPanel variant="compromised" onReset={vi.fn()} onCancelClick={vi.fn()} />,
++            withClientContextRenderOptions(matrixClient),
++        );
++
++        const preview = await screen.findByTestId("reset-identity-backup-loss-preview");
++        expect(preview.textContent).toContain("42");
++    });
++
++    it("recovers from a cancelled or failed reset instead of wedging Continue disabled", async () => {
++        const user = userEvent.setup();
++        const onReset = vi.fn();
++        vi.spyOn(matrixClient.getCrypto()!, "resetEncryption").mockRejectedValue(
++            new Error("Cross-signing key upload auth canceled"),
++        );
++
++        render(
++            <ResetIdentityPanel variant="compromised" onReset={onReset} onCancelClick={vi.fn()} />,
++            withClientContextRenderOptions(matrixClient),
++        );
++
++        const continueButton = screen.getByRole("button", { name: "Continue" });
++        await user.click(continueButton);
++
++        expect(await screen.findByTestId("reset-identity-error-alert")).toBeTruthy();
++        expect(screen.getByRole("button", { name: "Continue" })).not.toBeDisabled();
++        expect(screen.getByRole("button", { name: "Go back" })).toBeTruthy();
++        expect(onReset).not.toHaveBeenCalled();
++    });
+ });
 diff --git a/apps/web/src/i18n/strings/en_EN.json b/apps/web/src/i18n/strings/en_EN.json
-index 1671f79..4d6221b 100644
+index 1a0b86a..5364029 100644
 --- a/apps/web/src/i18n/strings/en_EN.json
 +++ b/apps/web/src/i18n/strings/en_EN.json
-@@ -970,6 +970,8 @@
+@@ -973,6 +973,8 @@
          "event_shield_reason_unsigned_device": "Encrypted by a device not verified by its owner.",
          "event_shield_reason_unverified_identity": "Encrypted by an unverified user.",
          "export_unsupported": "Your browser does not support the required cryptography extensions",
@@ -162,44 +376,12 @@ index 1671f79..4d6221b 100644
          "forgot_recovery_key": "Forgot recovery key?",
          "identity_needs_reset_description": "You have to reset your digital identity in order to ensure access to your chat history",
          "import_invalid_keyfile": "Not a valid %(brand)s keyfile",
-diff --git a/apps/web/src/components/structures/MatrixChat.test.tsx b/apps/web/src/components/structures/MatrixChat.test.tsx
-index 8dac065..4beabbf 100644
---- a/apps/web/src/components/structures/MatrixChat.test.tsx
-+++ b/apps/web/src/components/structures/MatrixChat.test.tsx
-@@ -122,6 +122,8 @@ function createMockCrypto(): CryptoApi {
-         isDehydrationSupported: vi.fn().mockReturnValue(false),
-         getDeviceVerificationStatus: vi.fn().mockResolvedValue({ signedByOwner: true } as DeviceVerificationStatus),
-         isCrossSigningReady: vi.fn().mockReturnValue(false),
-+        // Read by force-first-device-recovery.patch; true leaves the stock gate (cross-signing alone).
-+        isSecretStorageReady: vi.fn().mockResolvedValue(true),
-         requestOwnUserVerification: vi.fn().mockResolvedValue({ cancel: vi.fn(), on: vi.fn() }),
-     } as any;
- }
-@@ -190,6 +192,9 @@ describe("<MatrixChat />", () => {
-         setGuest: vi.fn(),
-         setNotifTimelineSet: vi.fn(),
-         getAccountData: vi.fn(),
-+        // Read by force-first-device-recovery.patch: with force_verification on, its gate probes the server for
-+        // 4S via client.http before deciding, also for a client with no crypto (the result is the same as stock).
-+        http: { authedRequest: vi.fn().mockResolvedValue(null) },
-         doesServerSupportUnstableFeature: vi.fn().mockResolvedValue(false),
-         getDevices: vi.fn().mockResolvedValue({ devices: [] }),
-         getProfileInfo: vi.fn().mockResolvedValue({
-@@ -200,6 +205,8 @@ describe("<MatrixChat />", () => {
-         getCrypto: vi.fn().mockReturnValue({
-             getVerificationRequestsToDeviceInProgress: vi.fn().mockReturnValue([]),
-             isCrossSigningReady: vi.fn().mockReturnValue(false),
-+            // Read by force-first-device-recovery.patch; true leaves the stock gate (cross-signing alone).
-+            isSecretStorageReady: vi.fn().mockResolvedValue(true),
-             isDehydrationSupported: vi.fn().mockReturnValue(false),
-             getUserDeviceInfo: vi.fn().mockReturnValue(new Map()),
-             getUserVerificationStatus: vi.fn().mockResolvedValue(new UserVerificationStatus(false, false, false)),
-@@ -1572,6 +1579,8 @@ describe("<MatrixChat />", () => {
-                     resetKeyBackup: vi.fn(),
-                     isEncryptionEnabledInRoom: vi.fn().mockResolvedValue(false),
-                     checkKeyBackupAndEnable: vi.fn().mockResolvedValue(null),
-+                    // Read by force-first-device-recovery.patch; true leaves the stock gate (cross-signing alone).
-+                    isSecretStorageReady: vi.fn().mockResolvedValue(true),
-                     isDehydrationSupported: vi.fn().mockReturnValue(false),
-                 };
-                 loginClient.getCrypto.mockReturnValue(mockCrypto as any);
+@@ -2540,6 +2542,8 @@
+                 "other_people_device_description": "Warning: users who have not explicitly verified with you (e.g. using emoji) will not receive your encrypted messages. Also, unverified devices of verified users will not receive your encrypted messages. Changes require an application restart to take effect.",
+                 "other_people_device_label": "In encrypted rooms, only send messages to verified users",
+                 "other_people_device_title": "Other people’s devices",
++                "reset_backup_loss_count": "Resetting will permanently lose access to %(count)s backed-up encrypted message key(s) unless you unlock with your recovery key instead.",
++                "reset_failed_retry": "Identity reset was not completed. Try again or go back.",
+                 "reset_identity": "Reset digital identity",
+                 "reset_in_progress": "Reset in progress...",
+                 "session_id": "Session ID:",
