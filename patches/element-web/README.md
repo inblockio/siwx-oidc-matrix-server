@@ -340,11 +340,14 @@ It is gated by `io.inblock.aqua_meet`.
 ### 1. `force-first-device-recovery.patch` — POLICY (permanent)
 
 - **What:** makes 4S recovery-key setup mandatory on the first device
-  (`MatrixChat.tsx` + setup flow), and carries the raw-authed-GET 4S probes with the
-  **body-read fix**: matrix-js-sdk cannot delete account data, so a "removed" default
-  key is written as `{}` — a probe that only checks HTTP 200 reads that tombstone as
-  "4S exists" and the recovery wizard never re-fires after a reset. The probes read the
-  body and require `!!r?.key`.
+  (`MatrixChat.tsx` + setup flow), carries the raw-authed-GET 4S probes with the
+  **body-read fix** (`!!r?.key` so a `{}` tombstone is never mistaken for active 4S),
+  guards `onCompleteSecurityE2eSetupFinished` with a single-modal / re-entrancy mutex
+  (`forceRecoveryInFlight || Modal.hasDialogs()`, preventing stacked modals or preemption of
+  an active MSC4312 approval card), re-evaluates `shouldForceVerification()` after initial
+  sync on restore (eliminating post-`Done` re-prompts), and hardens `ResetIdentityBody.tsx`
+  with a quantified backup-key loss preview (`reset_backup_loss_count`) plus `try/catch/finally`
+  error recovery so cancelling interactive auth never wedges Continue disabled.
 - **Why we maintain it:** every later device joins via cross-signing secrets that must
   exist somewhere durable; without forced first-device recovery, accounts are created
   that can never verify a second device (the MSC4108/QR prerequisite is client-side and
@@ -375,22 +378,22 @@ It is gated by `io.inblock.aqua_meet`.
   and EW-R1-1 (a reload restores the app or offers a recovery-key entry that works);
   `ew-login.spec.mjs` EW-L1b; `ew-clickpath.spec.mjs` EW-C1 (a fresh user is walked through
   the wizard: `wizard === true`); `ew-u3prime-no-forced-reset.spec.mjs` EW-U3P-0 (control: a
-  real `M_NOT_FOUND` takes the create path). **Not covered:** the "an indeterminate probe
-  must unlock, never reset" half. EW-U3P-1 and EW-U3P-2 exist for it but come back
-  inconclusive: the spec's header quotes the old probe (`.then(() => true)`), and the patch
-  now reads the body and requires `!!r?.key`, so the leg has to be brought up to date before
-  it counts. Until then both carry no `@ew-p1` tag, so the promotion selection does not run
-  them, and the branch is a registered gap. The patch carries a test-only section for
-  `MatrixChat.test.tsx` (the mocks the new gate reads: `isSecretStorageReady` on the three
-  crypto mocks, `http.authedRequest` on the shared client mock; no assertion added) so the
-  stock suite stays green with the patch applied (90/90 on v1.12.33); no new test covers
-  the recovery loop itself.
+  real `M_NOT_FOUND` takes the create path); `ew-pr133-reset-popup.spec.mjs` EW-PR133-1..2
+  (first-device 4S setup, quantified backup-key loss preview, 401 -> `/account` popup ->
+  `authDone` auto-retry, popup-blocked / cancel recovery); `ew-window-occlusion.spec.mjs`
+  EW-WIN-1, EW-WIN-3 (single-modal unoccluded journey, post-`Done` reload stability,
+  indeterminate 502 4S probe unlock-only guard). Unit tests carried in `MatrixChat.test.tsx`
+  and `ResetIdentityPanel.test.tsx` (backup-count loss preview and cancel/error recovery).
 
 ### 2. `setup-encryption-busy-wedge.patch` — UPSTREAM DEFECT (carry until fixed)
 
 - **What:** recovers from the post-verification `Phase.Busy` dead end in
   `SetupEncryptionBody`/`SetupEncryptionStore` (verification succeeds cryptographically
   while the view sits busy with zero buttons), incl. the `usePassPhrase` 4S-unlock path.
+  When the 10 s readiness poll exhausts without `getCrossSigningKeyId()`, transitions out
+  of buttonless `Phase.Busy` back to `Phase.Intro` with `verificationTimeout = true` and a
+  visible alert (`busy_timeout_title`) so Retry / Reset / Sign out exits are restored
+  without ever claiming `Phase.Done`.
   Log marker: `cross-signing not ready 10s after verification` (used by deploy audits).
 - **Why:** the wedge is indistinguishable from "verification failed" for the user; it
   was amplifier-class in the verify-session-loop forensics.
@@ -414,18 +417,24 @@ It is gated by `io.inblock.aqua_meet`.
   `ew-verify-sas.spec.mjs` EW-V1 has assertion [8] (the second session reaches a usable app
   shell after SAS); it is an assertion inside EW-V1, not a test of its own, so a failure in
   it names EW-V1. `ew-recovery-entry.spec.mjs` EW-R1-2 and `ew-journey-add-device.spec.mjs`
-  EW-D1 sample the ceremony view for the wedged state (`T_C_Wedged`) but do not assert on
-  this patch's code path alone. No unit test ships with the patch.
+  EW-D1 sample the ceremony view for the wedged state (`T_C_Wedged`);
+  `ew-window-occlusion.spec.mjs` EW-WIN-2 asserts the 10 s busy-timeout transition back to
+  `Phase.Intro` with `setup-encryption-busy-timeout` and unoccluded controls. Carries a
+  vitest unit test in `SetupEncryptionStore.test.ts` pinning 10 s timeout exit from
+  `Phase.Busy` to `Phase.Intro`.
 
 ### 3. `honest-qr-disabled-reason.patch` — UPSTREAM HONESTY DEFECT (carry until fixed)
 
 - **What:** when "Show QR code" (Link new device) is blocked because *this session's own
-  crypto is not ready*, upstream shows **"Not supported by your account provider"** —
-  provably false here (server support verified live: rendezvous, device grant,
-  metadata). Patch shows *"This session isn't verified yet, so it can't set up another
-  device. Verify this session first."* plus a working **Verify session** action, and
-  adds `devices` to `SessionManagerTab`'s `isCrossSigningReady` memo deps so the section
-  re-probes after `refreshDevices()`.
+  crypto is not ready* or is in a **half-reset** state (local master key / 4S secrets
+  diverged from the server's published `/keys/query` master key), upstream shows
+  **"Not supported by your account provider"** (or enables QR linking into an orphan
+  device). Patch adds `probeQrCryptoReadiness()` (checking `isCrossSigningReady()`,
+  local-vs-server master key consistency, and `exportSecretsBundle()` readiness),
+  re-evaluates on `devices` + `CryptoEvent.UserTrustStatusChanged` / `KeysChanged` AND at
+  click time in `SessionManagerTab`, blocks QR with *"Your encryption identity reset didn't
+  finish..."* + a working **Finish identity reset** route on half-reset, and shows *"This
+  session isn't verified yet..."* + **Verify device** when unverified.
 - **Why:** the false message blames the server and hides the actual remedy; users stall
   or file server bugs for a client-side state.
 - **Evidence:** siwx-oidc repo
@@ -450,9 +459,10 @@ It is gated by `io.inblock.aqua_meet`.
   it). PH-1, and the siwx-oidc legs that click "Verify session" on another session's tile
   (`ew-journey-add-device.spec.mjs` D1, `ew-verify-sas.spec.mjs`), look for that label and
   fail on a v1.12.32 build until they also accept "Verify device".
-- **Coverage:** siwx-oidc `e2e/element/ew-patch-honesty.spec.mjs` PH-0 (the served English
-  strings carry both honesty-patch keys) and PH-1 (a session whose crypto is not ready sees the
-  honest QR reason and a Verify session action). No unit test ships with the patch.
+- **Coverage:** siwx-oidc `e2e/element/ew-patch-honesty.spec.mjs` PH-0 and PH-1 (unverified
+  session sees honest QR reason + Verify action) and `ew-half-reset-qr-guard.spec.mjs`
+  EW-HR-QR-1 (half-reset master-key divergence disables QR, blocks stale clicks, and offers
+  Finish identity reset). Carries vitest unit tests in `LoginWithQRSection.test.tsx`.
 
 ### 4. `offer-verify-current-session.patch` — UPSTREAM DEAD END (carry until fixed)
 
@@ -3239,6 +3249,12 @@ What the table does not say, and the choices behind it:
   occurrences in it; the string is in `IndexedDBWorker-*.js` and `indexeddb-crypto-store-*.js` (matrix-js-sdk code), which the glob
   does not name. The glob names one file on both sides. The first candidate marker, `io.element.functional_members`, is in
   a js-sdk chunk of the candidate too and not in its entry chunk, so it was rejected (the image build failed on it).
+- **Entries 1, 2 and 3 state-machine hardening markers (2026-12-09).** Added three
+  `i18n/en_EN.json` rows (`reset_backup_loss_count`, `busy_timeout_title`,
+  `sign_in_with_qr_half_reset`). **Stock:** 0 occurrences of any of the three in the pinned
+  `v1.12.35` tag (`7001d81efc9ff634e29494d714a986cd514aff74`, `git grep -F`). **Candidate:**
+  each key is added by its respective patch and verified in the local `Dockerfile.element`
+  build's marker check.
 - **To re-prove after a tag bump or a new entry:** extract `/app` of the new build and of the stock
   image for the new tag, serve each from a loopback static server, and run
   `scripts/element-patch-markers.sh --absent <every entry> http://127.0.0.1:<port>` against stock

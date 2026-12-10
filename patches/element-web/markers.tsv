@@ -31,9 +31,12 @@
 # checked carries it.
 1	bundles/*/element-web-app.js	force_recovery_setup_title
 1	i18n/en_EN.json	Set up recovery to continue
+1	i18n/en_EN.json	reset_backup_loss_count
 2	bundles/*/element-web-app.js	cross-signing not ready 10s after verification
+2	i18n/en_EN.json	busy_timeout_title
 3	bundles/*/element-web-app.js	sign_in_with_qr_unverified_session
 3	i18n/en_EN.json	sign_in_with_qr_unverified_session
+3	i18n/en_EN.json	sign_in_with_qr_half_reset
 4	bundles/*/element-web-app.js	verify_blocked_current_session_unverified
 4	i18n/en_EN.json	verify_blocked_current_session_unverified
 5	i18n/en_EN.json	open_approval_page
