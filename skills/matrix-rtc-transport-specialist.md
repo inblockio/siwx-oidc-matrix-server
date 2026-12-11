@@ -425,11 +425,12 @@ affected either way**: it's advertised correctly as
 ### The caddy-l4 image + Caddyfile wiring
 
 `dockerfiles/Dockerfile.caddy-l4` builds Caddy via `xcaddy` with
-`github.com/mholt/caddy-l4` at commit `77044b47bccf`, whose `go.mod` requires
+`github.com/mholt/caddy-l4` at the release `v0.1.3`, whose `go.mod` requires
 `caddyserver/caddy/v2 v2.11.7` as a minimum, so the Dockerfile's builder base
 tag must be at least that and the final base tag must equal the builder's (see
-the Dockerfile header before bumping either version, and for why l4 is a commit
-and not a release). Published by
+the Dockerfile header before bumping either version, and for what v0.1.3 changes
+on the TURN-TLS path and why an edge adopts the image only after a dev round
+with calls forced through the TURN relay). Published by
 `.github/workflows/docker.yml` (matrix entry `image: caddy-l4`) to
 `ghcr.io/inblockio/siwx-oidc-matrix-server/caddy-l4`, so an edge can pull a
 digest-pinnable build instead of building on the host.
