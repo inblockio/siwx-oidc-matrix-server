@@ -45,7 +45,7 @@
 # dev and the e2e harness. Those stock pins follow the Caddy version below.
 #
 # VERSION-LOCK RATIONALE, caddy-l4 (verified 2026-10-18 against upstream;
-# the Caddy pairing re-stated 2026-12-08 for Caddy 2.11.9):
+# re-verified by building the release v0.1.3 on Caddy 2.11.9 on 2026-12-11):
 #   caddy-l4's go.mod requires `github.com/caddyserver/caddy/v2` at one version,
 #   which is a Go MINIMUM, not an exact pin: Go's minimal version selection
 #   takes the highest requirement of all modules in the build. xcaddy builds
@@ -54,45 +54,51 @@
 #   and exactly one copy of caddy/v2 is linked, as it already is for
 #   caddy-ratelimit below. The skew to avoid is a plugin requiring a HIGHER
 #   Caddy than the builder ships (that silently upgrades Caddy under the other
-#   plugin). caddy-l4 at 77044b47 requires v2.11.7, below the builder's 2.11.9.
-#   The proof is the built binary, not this comment: `caddy build-info` must
-#   show caddy/v2 at the builder's version and caddy-l4 at its pin (see the
-#   PROOF COMMAND below).
+#   plugin). caddy-l4 v0.1.3 requires v2.11.7 (`go 1.26.9`), below the
+#   builder's 2.11.9. The proof is the built binary, not this comment:
+#   `caddy build-info` must show caddy/v2 at the builder's version and
+#   caddy-l4 at its pin (see the PROOF COMMAND below).
 #
-#   caddy-l4 is pinned to a COMMIT, not a release, on purpose:
-#   * Its latest release, v0.1.2, requires caddy/v2 v2.11.4, which carries two
-#     advisories fixed in Caddy 2.11.6 (GHSA-6365-7ppr-5r92, a request sent on
-#     the wrong upstream connection when a route uses both `forward_auth` and
-#     `reverse_proxy`; GHSA-8qx7-j2v2-x6q5, hop-by-hop headers). caddy-l4 has
-#     published no release since v0.1.2, so no release can pair with a fixed
-#     Caddy.
-#   * Commit 77044b47bccf03b57610bb303851ab31259779bd (master, 2026-10-14,
-#     "deps: Bump Caddy to v2.11.7, as well as x/crypto and x/net (#476)") is
-#     the first commit whose go.mod requires caddy/v2 v2.11.7 (`go 1.26.0`),
-#     which is the builder tag below. Only five commits separate it from
-#     v0.1.2: the Go 1.26 bump, two dependency-group bumps, a proxy_protocol
-#     fix (#475) and the Caddy bump. Outside go.mod/go.sum their source
-#     changes are the proxy_protocol handler, two style-only edits (l4http,
-#     l4wireguard) and l4proxy's metrics registration; the `tls` matcher, the
-#     `tls` handler and the `proxy` data path, which is all the TURN-TLS split
-#     uses, are untouched.
-#   * Later master commits are deliberately NOT taken: they change the very
-#     connection path the TURN split uses (a `tls` handshake_timeout, `proxy`
-#     half_close_timeout, a TCP FIN after close_notify when half-closing TLS,
-#     the upstream address kept during active health checks). Take them in a
-#     change that also tests TURN-TLS, not as a side effect of a Caddy
-#     security bump.
-#   * Go back to a RELEASE as soon as one exists whose go.mod requires the
-#     builder's caddy/v2 version, and replace the commit here and in the
-#     README's Dependencies table with that tag.
-#   xcaddy's `--with module@<40-hex SHA>` resolves to a Go pseudo-version, and
-#   the checksum database checks it like any other module version; the built
-#   binary reports it in `caddy build-info` as
-#   v0.1.3-0.20261014083334-77044b47bccf.
+#   caddy-l4 is pinned to the RELEASE v0.1.3 (published 2026-11-12). It pairs
+#   with Caddy 2.11.9 because its go.mod requires caddy/v2 v2.11.7, and the
+#   builder's 2.11.9 is above that.
+#   * History. From 2026-10-18 until the change that took v0.1.3, this file
+#     pinned the master commit 77044b47bccf03b57610bb303851ab31259779bd
+#     (2026-10-14, "deps: Bump Caddy to v2.11.7, as well as x/crypto and x/net
+#     (#476)"). The latest release then, v0.1.2, required caddy/v2 v2.11.4,
+#     which carries two advisories fixed in Caddy 2.11.6 (GHSA-6365-7ppr-5r92,
+#     a request sent on the wrong upstream connection when a route uses both
+#     `forward_auth` and `reverse_proxy`; GHSA-8qx7-j2v2-x6q5, hop-by-hop
+#     headers). v0.1.3 is the first release whose go.mod requires a fixed
+#     Caddy, which is the condition this file set for going back to a release.
+#   * What v0.1.3 brings over 77044b47 (18 commits) on the connection path the
+#     TURN split uses: `proxy` sends a TCP FIN after close_notify when
+#     half-closing TLS (#466), has a `half_close_timeout` for half-closed
+#     connections (#468), keeps the upstream address during active health
+#     checks (#458) and no longer dereferences nil when it sends the PROXY
+#     header to dynamic upstreams (#486); `tls` has a `handshake_timeout`
+#     (#470); the layer4 listener wrapper keeps the prefetch buffer of hijacked
+#     connections out of the pool (#483), releases UDP session goroutines on
+#     server shutdown (#482), reads packet conns correctly (#484), no longer
+#     aborts matching when a later route conclusively fails (#455) and serves
+#     packet conns as a wrapper (#485); `remote_ip_list` no longer blocks in
+#     Cleanup after the context is cancelled (#492). The other commits are
+#     tests, docs, dependency and CI bumps and fixes in the `clock` matcher.
+#   * Building and `caddy validate` do not exercise TURN-TLS behaviour. The
+#     image goes through the Matrix upgrades dev round (calls forced through
+#     the TURN relay, then a 24 h soak on dev) before any edge on prod adopts
+#     it.
+#   * A later release is taken the same way: read its go.mod's caddy/v2
+#     requirement against the builder, then replace the tag here and in the
+#     README's Dependencies table.
+#   xcaddy's `--with module@v0.1.3` resolves the tag like any Go module version,
+#   and the checksum database checks it; the built binary reports it in
+#   `caddy build-info` as v0.1.3.
 #
 # VERSION-LOCK RATIONALE — caddy-ratelimit (verified 2026-09-13 BY BUILDING,
-# not by reading; re-verified by building on Caddy 2.11.7 on 2026-10-18 and on
-# Caddy 2.11.9 on 2026-12-08, the pin unchanged):
+# not by reading; re-verified by building on Caddy 2.11.7 on 2026-10-18, on
+# Caddy 2.11.9 on 2026-12-08 and again on 2026-12-11 with caddy-l4 v0.1.3, the
+# pin unchanged):
 #   Pinned to the COMMIT 5625512f24f6f59d6f64fb3aafe5eecff0b286db (master
 #   head, 2026-06-12), deliberately NOT to the only existing tag.
 #
@@ -105,15 +111,16 @@
 #     builder ships (that silently upgrades Caddy under the other plugin);
 #     neither candidate does. Proven in the built binary:
 #         dep github.com/caddyserver/caddy/v2  v2.11.9
-#         dep github.com/mholt/caddy-l4        v0.1.3-0.20261014083334-77044b47bccf
+#         dep github.com/mholt/caddy-l4        v0.1.3
 #         dep github.com/mholt/caddy-ratelimit v0.1.1-0.20260612195517-5625512f24f6
-#     (`docker run --rm <image> caddy build-info | grep caddy-`), and
-#     `caddy version` reports v2.11.9.
+#     (`docker run --rm <image> caddy build-info | grep -E 'caddy/v2|caddy-'`),
+#     and `caddy version` reports v2.11.9.
 #
 #   * Both candidates BUILD and RUN against Caddy 2.11.x: each produced a
 #     working binary listing `layer4` AND `http.handlers.rate_limit` (on
-#     2.11.4 with caddy-l4 v0.1.2, and the pinned commit on 2.11.7 and 2.11.9). The
-#     tag is therefore NOT rejected for incompatibility; it compiles fine.
+#     2.11.4 with caddy-l4 v0.1.2, and the pinned commit on 2.11.7 and 2.11.9,
+#     the commit again on 2.11.9 with caddy-l4 v0.1.3). The tag is therefore
+#     NOT rejected for incompatibility; it compiles fine.
 #
 #   * The commit is taken anyway because v0.1.0's Caddyfile parser has no
 #     `default:` case in its subdirective switch, so it SILENTLY IGNORES any
@@ -159,13 +166,14 @@
 # tag cannot change the Caddy we build with or ship. Resolve a digest with
 #   skopeo inspect --raw docker://docker.io/library/caddy:<tag> | sha256sum
 # The Go modules below need no digest: the builder leaves Go's defaults on, so
-# each module version (the commit pin included) is checked against the public
-# checksum database, sum.golang.org, and always resolves to the same source.
+# each module version (the caddy-ratelimit commit pin included) is checked
+# against the public checksum database, sum.golang.org, and always resolves to
+# the same source.
 
 # ---- build stage ----
 FROM caddy:2.11.9-builder@sha256:cda07fe9d82728c7ac44d844306d435e98131423dc7b114f05a8a8ecfff94707 AS builder
 RUN xcaddy build \
-    --with github.com/mholt/caddy-l4@77044b47bccf03b57610bb303851ab31259779bd \
+    --with github.com/mholt/caddy-l4@v0.1.3 \
     --with github.com/mholt/caddy-ratelimit@5625512f24f6f59d6f64fb3aafe5eecff0b286db
 # ---------------------------------------------------------------------------
 # License texts for the Alpine packages of the caddy:2.11.9 base below
