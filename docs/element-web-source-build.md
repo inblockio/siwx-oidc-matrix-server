@@ -8,7 +8,7 @@ runs `entrypoints/element_entrypoint.sh`.
 ## Why from source
 
 We carry seventeen vendored patches that cannot ship on the prebuilt
-`vectorim/element-web` image, and an eighteenth, a nineteenth and a twentieth that patch Element Call, whose
+`vectorim/element-web` image, and an eighteenth and a nineteenth that patch Element Call, whose
 embedded widget the image builds from source (stage `element-call`) because Element Web only copies
 a prebuilt npm package. The **canonical list** — what, why, upstream status,
 retirement condition, and the order they are applied in — is
@@ -29,11 +29,24 @@ ourselves.
 
 ## Pinned tag
 
-- **Tag:** `v1.12.35` (`ARG ELEMENT_WEB_TAG` in `Dockerfile.element`), checked against
-  commit `7001d81efc9f…` (`ARG ELEMENT_WEB_COMMIT`, the commit the tag points at, not the annotated tag object): the
+- **Tag:** `v1.12.38` (`ARG ELEMENT_WEB_TAG` in `Dockerfile.element`), checked against
+  commit `61a61fea4fe4…` (`ARG ELEMENT_WEB_COMMIT`, the commit the tag points at, not the annotated tag object): the
   build fails if the tag resolves to a different commit.
-- Element Web v1.12.35 is a pnpm + nx monorepo (Node >= 22.18). It installs Element Call 0.28.2
-  (`@element-hq/element-call-embedded`), which the `element-call` stage rebuilds with entries 18 to 20.
+- Element Web v1.12.38 is a pnpm + nx monorepo (Node >= 22.18, pnpm `12.25.1`). It installs Element Call 0.30.2
+  (`@element-hq/element-call-embedded`), which the `element-call` stage rebuilds with entries 18 and 19.
+- Bumped from v1.12.35 on 2026-12-18 for six Element Web security advisories (`GHSA-4crj-gcvp-hvww` Critical,
+  `GHSA-8fmh-74r3-896m` High, `GHSA-89q7-hxw8-r9wg`, `GHSA-p3h8-qrg2-7vv2`, `GHSA-rfx9-27rr-8754`, and
+  `GHSA-j29r-r7hh-58p6` Moderate) plus `@matrix-org/matrix-sdk-crypto-wasm` `19.3.1` (`MATRIXSEC-2026-1882` /
+  `GHSA-f7mj-mq4w-h54w`, `MATRIXSEC-2026-1897` / `GHSA-45gv-27rj-p9hg`, `MATRIXSEC-2026-1903` /
+  `GHSA-847h-2gmw-xp5h`, `MATRIXSEC-2026-1894` / `GHSA-88h7-52fr-r3r8` Critical, and `RUSTSEC-2026-0650`). Nine
+  Element Web patches were forward-ported or offset-refreshed (entries 5, 6, 8, 12, 13, 14, 15, 16, and 17), preserving
+  upstream's MSC4388 step 7 deferral in `LoginWithQR.tsx` (entry 5) and `{ durability: "strict" }` in
+  `StorageAccess.ts` (entry 12). The `element-call` stage moved from v0.28.2 to v0.30.2 (rebased entries 18 and 19,
+  with entry 19 extended for `m.rtc.encryption_key` alongside `io.element.call.encryption_keys` under `matrix-js-sdk`
+  `45.4.0`), retired former entry 20 (`0200-functional-members-ringing.patch`) because Element Call v0.30.0 merged
+  `element-hq/element-call#4326` natively, and picked up upstream's `withoutMatrixCrypto({ withoutStoreWorker: true })`
+  (`element-hq/element-call#4510`), stripping Rust crypto WASM and `IndexedDBWorker` from the embedded bundle. See
+  `patches/element-web/README.md`, the "v1.12.35 -> v1.12.38 bump" section.
 - Bumped from v1.12.33 on 2026-11-20 for the two security fixes of 1.12.34 (GHSA-jx97-gwvc-pfxx and
   GHSA-pqp6-f7wc-6498; their advisory texts were not public when this was written). 1.12.35 only adds a
   synchronous safeStorage fallback. Four Element Web patches were forward-ported (entries 6, 10, 13 and 14, context

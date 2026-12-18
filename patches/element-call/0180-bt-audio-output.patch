@@ -1,5 +1,5 @@
 diff --git a/sdk/src/media-backend/livekit/ConnectionFactory.test.ts b/sdk/src/media-backend/livekit/ConnectionFactory.test.ts
-index 182248a..af5ced1 100644
+index b7c5f29..e1b09e5 100644
 --- a/sdk/src/media-backend/livekit/ConnectionFactory.test.ts
 +++ b/sdk/src/media-backend/livekit/ConnectionFactory.test.ts
 @@ -7,11 +7,13 @@ Please see LICENSE in the repository root for full details.
@@ -16,7 +16,7 @@ index 182248a..af5ced1 100644
  
  import { type MediaQuality } from "../../config";
  import { type PublishRequest } from "../../media-api";
-@@ -69,6 +71,52 @@ function create(
+@@ -75,6 +77,54 @@ function create(
  }
  
  describe("LivekitConnectionFactory", () => {
@@ -28,6 +28,7 @@ index 182248a..af5ced1 100644
 +    );
 +    const connection = new LivekitConnectionFactory(
 +      client(),
++      () => {},
 +      "!room:example.org",
 +      "m.call#ROOM",
 +      [],
@@ -39,6 +40,7 @@ index 182248a..af5ced1 100644
 +      "subscriber",
 +      exampleTransport,
 +      "example.org",
++      chooseAuthFlow(exampleTransport, true),
 +      ownMemberMock,
 +      logger,
 +    ) as ResolvedConnection;
@@ -70,7 +72,7 @@ index 182248a..af5ced1 100644
      const { options } = create([]);
  
 diff --git a/sdk/src/media-backend/livekit/ConnectionFactory.ts b/sdk/src/media-backend/livekit/ConnectionFactory.ts
-index eb82300..dc53015 100644
+index ae78382..534fecc 100644
 --- a/sdk/src/media-backend/livekit/ConnectionFactory.ts
 +++ b/sdk/src/media-backend/livekit/ConnectionFactory.ts
 @@ -16,13 +16,16 @@ import E2EEWorker from "livekit-client/e2ee-worker?worker&inline";
@@ -85,15 +87,15 @@ index eb82300..dc53015 100644
  import { type PublishRequest } from "../../media-api";
  import { type Behavior } from "../../reactive/Behavior";
  import { type ObservableScope } from "../../reactive/ObservableScope";
-+// aqua-meet: the second place the SDK reaches into Element Call's src/ (see Connection.ts for the first and entry 16
++// aqua-meet: the second place the SDK reaches into Element Call's src/ (see Connection.ts for the first and entry 18
 +// of the registry for why): the guard lives in src/state/ next to the headset output rule of MediaDevices.ts.
 +import { guardAudioOutput } from "../../../../src/state/audioOutputGuard.ts";
  import {
+   type AuthFlow,
    type ClientGetTokenParts,
-   type ClientOpenIDParts,
-@@ -127,15 +130,30 @@ export class LivekitConnectionFactory implements ConnectionFactory {
-         serverName,
+@@ -133,15 +136,30 @@ export class LivekitConnectionFactory implements ConnectionFactory {
          client: this.client,
+         onCsApiMissing: this.onCsApiMissing,
          scope,
 -        livekitRoomFactory: () =>
 -          new LivekitRoom(
@@ -640,7 +642,7 @@ index 0000000..f5023ca
 +});
 diff --git a/src/state/audioOutputGuard.ts b/src/state/audioOutputGuard.ts
 new file mode 100644
-index 0000000..a271138
+index 0000000..d9e2dee
 --- /dev/null
 +++ b/src/state/audioOutputGuard.ts
 @@ -0,0 +1,230 @@
@@ -690,8 +692,8 @@ index 0000000..a271138
 +  id === "" || id === "default";
 +const same = (a: string | undefined, b: string | undefined): boolean =>
 +  a === b || (isDefault(a) && isDefault(b));
-+// eslint-disable-next-line @typescript-eslint/no-explicit-any
-+const isSafari = (): boolean => !!(window as any).GestureEvent; // as in MediaDevices.ts
++const isSafari = (): boolean =>
++  Boolean((window as Window & { GestureEvent?: unknown }).GestureEvent); // as in MediaDevices.ts
 +
 +/**
 + * aqua-meet: keeps a call audible while a Bluetooth headset changes mode. Opening a headset's microphone switches it

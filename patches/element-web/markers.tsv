@@ -15,7 +15,7 @@
 #                                    (i18n/en_EN.json is served as i18n/en_EN.<hash>.json)
 #   widgets/element-call/assets/index-*.js
 #                                    the entry chunk of the Element Call embedded build the
-#                                    image serves (entries 18 to 20); the `*` is the chunk hash, read
+#                                    image serves (entries 18 and 19); the `*` is the chunk hash, read
 #                                    from widgets/element-call/index.html
 #
 # Used by dockerfiles/Dockerfile.element (fails the build when a row is missing from the
@@ -25,14 +25,14 @@
 # Rules: no tab inside a field; a marker survives minification (string literals, i18n keys,
 # log messages, property and module-path strings; NOT class or function names, which are
 # mangled); entry 6 uses the IndexedDB name and the labs flag, never code the cold-scan,
-# eviction or redaction logic changes. Entry 8 lists only strings that the form without proof
-# verification (before 2026-09-29) also has, because the baseline build predates the verifying
-# form; `did_search_verified` marks that form and becomes a row once every build to be
-# checked carries it.
+# eviction or redaction logic changes. Entry 8 originally avoided `did_search_verified`
+# while pre-2026-09-29 baselines existed; at v1.12.38 webpack 5.113.0 moved entry 2's
+# `SetupEncryptionStore` and entry 8's `didLocalpart`/`SpotlightDialog` into numbered
+# lazy chunks, so both entries use their `i18n/en_EN.json` keys (`busy_timeout_title`,
+# `did_search_verified`), matching the "only named files" rule (29 rows across 19 entries).
 1	bundles/*/element-web-app.js	force_recovery_setup_title
 1	i18n/en_EN.json	Set up recovery to continue
 1	i18n/en_EN.json	reset_backup_loss_count
-2	bundles/*/element-web-app.js	cross-signing not ready 10s after verification
 2	i18n/en_EN.json	busy_timeout_title
 3	bundles/*/element-web-app.js	sign_in_with_qr_unverified_session
 3	i18n/en_EN.json	sign_in_with_qr_unverified_session
@@ -44,7 +44,7 @@
 6	bundles/*/init.js	feature_web_event_index
 7	bundles/*/element-web-app.js	did_label_unsigned
 7	i18n/en_EN.json	DID (unsigned)
-8	bundles/*/element-web-app.js	./src/utils/didLocalpart.ts
+8	i18n/en_EN.json	did_search_verified
 9	sw.js	not caching server support
 9	sw.js	retrying without one
 10	sw.js	retrying media request with a refreshed access token
@@ -59,4 +59,3 @@
 17	i18n/en_EN.json	Calls open in
 18	widgets/element-call/assets/index-*.js	[aqua-meet audio output]
 19	widgets/element-call/assets/index-*.js	[KeyRecovery]
-20	widgets/element-call/assets/index-*.js	service_members

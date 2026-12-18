@@ -1,6 +1,6 @@
-From b9e2eecea915468ffa5a060f31c6de5a35217816 Mon Sep 17 00:00:00 2001
+From 7710795918f87a32b2908ec7cc4553d6cbc143cf Mon Sep 17 00:00:00 2001
 From: Tim Bansemer <tim.bansemer@inblock.io>
-Date: Fri, 20 Nov 2026 19:49:27 +0100
+Date: Fri, 18 Dec 2026 09:12:06 +0100
 Subject: [PATCH] Recover automatically when a call's media key is lost
 
 A member's media key is sent once to each new joiner. In a 1:1 call a key
@@ -14,66 +14,46 @@ Add src/e2ee/keyRecovery.ts, inside Element Call only:
   its outcome reaches the caller at once (js-sdk holds its key distribution
   and rotation on that promise). In the background a rejected send is
   retried after 2 s and 10 s, and a successful one is sent again after 5 s
-  and 15 s (up to 8 target devices). Only the latest key of the current join
-  is retried or repeated, a newer key drops the pending copies of an older
-  one. Other to-device event types pass through untouched.
+  and 15 s (up to 8 target devices). Covers both legacy
+  io.element.call.encryption_keys and stable m.rtc.encryption_key (MSC4143 /
+  matrix-js-sdk 45.4.0 sticky peers), identifying keys by media_key ?? keys.
+  Only the latest key of the current join is retried or repeated, a newer
+  key drops the pending copies of an older one. Other to-device event types
+  pass through untouched.
 - SessionGate follows whether our own MatrixRTC session is joined (its
   JoinStateChanged event; never client.clientRunning, which the embedded
   client leaves false). Every join and leave starts a new generation and
-  drops all pending sends, timers and episodes of the one before, so
-  nothing of an earlier join runs after a hang up or overwrites the key of
-  an in-page rejoin. A join reported while already joined (the
-  MembershipManager failed for good, no leave, then Reconnect) is a new
-  join too, and pending work also stops as soon as the session itself no
-  longer says it is joined.
+  drops all pending sends, timers and episodes of the one before.
 - KeyRecoveryWatchdog starts on the first decryption error of a remote
   participant. If no new key for that participant arrives within 8 s, it
   refreshes our own call membership state event with a fresh created_ts,
   so every peer sees a new joiner and sends its key again. At most 2
-  actions per episode, 15 s apart, and 6 per call. A new key is one whose
-  index and key bytes were not installed for that participant before (the
-  last 256 are kept), so a late copy of an installed key does not end the
-  episode and an index that wrapped or restarted at 0 does not block it.
-  An episode ends on such a key, when the participant leaves or the
-  LiveKit connection it was seen on closes, and 60 s after its last
-  action.
-- The refresh only runs while the session is joined (checked again right
-  before the event is sent), in a call of at most 8 members (each refresh
-  makes every peer rotate its key), and when our own membership state event
-  (looked up by its state key, as MembershipManager writes it) has content.
-  A round in which it cannot run, such as sticky event mode, is logged and
-  not counted.
-
-Wired in widget.ts (once per client), useLoadGroupCall.ts (the call's
-session: join state and received keys) and Connection.ts (encryption
-errors, participant gone, connection closed). Since Element Call 0.28 that
-connection lives in the SDK (sdk/src/media-backend/livekit/Connection.ts),
-which imports the watchdog from src/e2ee/keyRecovery.ts: the one place the
-SDK reaches into src/. Tests include the real RoomWidgetClient with a
-mocked widget API and the real MatrixRTCSession.
-
-Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+  actions per episode, 15 s apart, and 6 per call.
+- Wired in widget.ts (once per client), useLoadGroupCall.ts (the call's
+  session: join state and received keys) and Connection.ts (encryption
+  errors, participant gone, connection closed). Rebased onto Element Call
+  v0.30.2 (matrix-js-sdk 45.4.0).
 ---
  .../media-backend/livekit/Connection.test.ts  |   97 +
  sdk/src/media-backend/livekit/Connection.ts   |   24 +-
- src/e2ee/keyRecovery.test.ts                  | 1569 +++++++++++++++++
- src/e2ee/keyRecovery.ts                       |  729 ++++++++
- src/e2ee/keyRecoveryWiring.test.ts            |  429 +++++
+ src/e2ee/keyRecovery.test.ts                  | 1657 +++++++++++++++++
+ src/e2ee/keyRecovery.ts                       |  739 ++++++++
+ src/e2ee/keyRecoveryWiring.test.ts            |  509 +++++
  src/room/useLoadGroupCall.test.tsx            |   87 +
  src/room/useLoadGroupCall.ts                  |    4 +
- src/widget.test.ts                            |   33 +-
+ src/widget.test.ts                            |   28 +-
  src/widget.ts                                 |    2 +
- 9 files changed, 2968 insertions(+), 6 deletions(-)
+ 9 files changed, 3142 insertions(+), 5 deletions(-)
  create mode 100644 src/e2ee/keyRecovery.test.ts
  create mode 100644 src/e2ee/keyRecovery.ts
  create mode 100644 src/e2ee/keyRecoveryWiring.test.ts
  create mode 100644 src/room/useLoadGroupCall.test.tsx
 
 diff --git a/sdk/src/media-backend/livekit/Connection.test.ts b/sdk/src/media-backend/livekit/Connection.test.ts
-index 7224cf7..8757db0 100644
+index c148bdc..ddf50ab 100644
 --- a/sdk/src/media-backend/livekit/Connection.test.ts
 +++ b/sdk/src/media-backend/livekit/Connection.test.ts
-@@ -45,6 +45,11 @@ import { MatrixRTCError } from "../../errors";
+@@ -50,6 +50,11 @@ import {
  import { testJWTToken } from "../../utils/test-fixtures";
  import { ownMemberMock } from "../../utils/test";
  import { mockRemoteParticipant } from "./test";
@@ -85,7 +65,7 @@ index 7224cf7..8757db0 100644
  
  let testScope: ObservableScope;
  
-@@ -602,6 +607,98 @@ describe("remote track logging", () => {
+@@ -757,6 +762,98 @@ describe("remote track logging", () => {
    });
  });
  
@@ -185,21 +165,21 @@ index 7224cf7..8757db0 100644
  // NOT USED ANYMORE ?
  //
 diff --git a/sdk/src/media-backend/livekit/Connection.ts b/sdk/src/media-backend/livekit/Connection.ts
-index 1af4427..f50e5cd 100644
+index d5bff09..ea34ce0 100644
 --- a/sdk/src/media-backend/livekit/Connection.ts
 +++ b/sdk/src/media-backend/livekit/Connection.ts
-@@ -28,6 +28,10 @@ import { BehaviorSubject } from "rxjs";
+@@ -29,6 +29,10 @@ import { BehaviorSubject } from "rxjs";
  import { type Logger } from "matrix-js-sdk/lib/logger";
  import { type CallMembershipIdentityParts } from "matrix-js-sdk/lib/matrixrtc/EncryptionManager";
  
 +// aqua-meet: the one place the SDK reaches into Element Call's src/ (the dependency otherwise runs src -> sdk,
-+// see sdk/SdkArchitecture.md). Entry 17 of the registry records why: the key recovery watchdog lives next to the
++// see sdk/SdkArchitecture.md). Entry 19 of the registry records why: the key recovery watchdog lives next to the
 +// widget client wrapper in src/e2ee/, and this connection is where the room events it needs are seen.
 +import { getKeyRecoveryWatchdog } from "../../../../src/e2ee/keyRecovery.ts";
  import {
    type ClientGetTokenParts,
    type ClientOpenIDParts,
-@@ -189,8 +193,10 @@ export class Connection {
+@@ -205,8 +209,10 @@ export class Connection {
  
      const onParticipantConnected = (p: RemoteParticipant): void =>
        log.info(`Participant connected: ${p.identity} (${p.sid})`);
@@ -211,7 +191,7 @@ index 1af4427..f50e5cd 100644
      const onTrackPublished = (
        pub: RemoteTrackPublication,
        p: RemoteParticipant,
-@@ -239,11 +245,18 @@ export class Connection {
+@@ -255,11 +261,18 @@ export class Connection {
        );
      // livekit-client throttles these per cryptor; they indicate frames being
      // dropped (missing/invalid key).
@@ -231,7 +211,7 @@ index 1af4427..f50e5cd 100644
  
      room
        .on(RoomEvent.ParticipantConnected, onParticipantConnected)
-@@ -260,8 +273,10 @@ export class Connection {
+@@ -276,8 +289,10 @@ export class Connection {
          RoomEvent.ParticipantEncryptionStatusChanged,
          onEncryptionStatusChanged,
        )
@@ -243,7 +223,7 @@ index 1af4427..f50e5cd 100644
        room
          .off(RoomEvent.ParticipantConnected, onParticipantConnected)
          .off(RoomEvent.ParticipantDisconnected, onParticipantDisconnected)
-@@ -277,7 +292,8 @@ export class Connection {
+@@ -293,7 +308,8 @@ export class Connection {
            RoomEvent.ParticipantEncryptionStatusChanged,
            onEncryptionStatusChanged,
          )
@@ -255,10 +235,10 @@ index 1af4427..f50e5cd 100644
  
 diff --git a/src/e2ee/keyRecovery.test.ts b/src/e2ee/keyRecovery.test.ts
 new file mode 100644
-index 0000000..899e994
+index 0000000..d1d89fc
 --- /dev/null
 +++ b/src/e2ee/keyRecovery.test.ts
-@@ -0,0 +1,1569 @@
+@@ -0,0 +1,1657 @@
 +/*
 +Copyright 2026 Aqua Meet contributors
 +
@@ -802,6 +782,75 @@ index 0000000..899e994
 +    expect(client.encryptAndSendToDevice).toBe(stock);
 +    await vi.advanceTimersByTimeAsync(60_000);
 +    expect(send).toHaveBeenCalledOnce();
++  });
++
++  it("retries and repeats stable m.rtc.encryption_key sends carrying media_key", async () => {
++    const { client, send } = keySendClient();
++    send.mockRejectedValueOnce(new Error("timeout"));
++    wrapKeySend(client, joinedGate());
++
++    const payload = stableKeyPayload(0, SECRET_KEY);
++    await expect(sendStableKey(client, [PEER], payload)).rejects.toThrow(
++      "timeout",
++    );
++    expect(send).toHaveBeenCalledTimes(1);
++
++    await vi.advanceTimersByTimeAsync(2_000);
++    expect(send).toHaveBeenCalledTimes(2);
++    await vi.advanceTimersByTimeAsync(5_000);
++    expect(send).toHaveBeenCalledTimes(3);
++    await vi.advanceTimersByTimeAsync(10_000);
++    expect(send).toHaveBeenCalledTimes(4);
++    await vi.advanceTimersByTimeAsync(60_000);
++    expect(send).toHaveBeenCalledTimes(4);
++
++    for (const call of send.mock.calls) {
++      expect(call).toEqual([EventType.RTCEncryptionKey, [PEER], payload]);
++    }
++  });
++
++  it("drops pending copies of an older m.rtc.encryption_key key when a newer media_key goes out", async () => {
++    const { client, send } = keySendClient();
++    wrapKeySend(client, joinedGate());
++
++    await sendStableKey(client, [PEER], stableKeyPayload(0, SECRET_KEY));
++    await vi.advanceTimersByTimeAsync(3_000);
++    await sendStableKey(client, [PEER], stableKeyPayload(1, SECRET_KEY_1));
++    await vi.advanceTimersByTimeAsync(60_000);
++
++    expect(send.mock.calls.map((call) => call[2].media_key.index)).toEqual([
++      0, 1, 1, 1,
++    ]);
++  });
++
++  it("keeps both sends alive for the same key across legacy and stable event types, and drops both on rotation", async () => {
++    const { client, send } = keySendClient();
++    wrapKeySend(client, joinedGate());
++
++    const legacyV0 = {
++      media_key: { index: 0, key: SECRET_KEY },
++      keys: { index: 0, key: SECRET_KEY },
++    };
++    const stableV0 = stableKeyPayload(0, SECRET_KEY);
++
++    await sendKey(client, [PEER], legacyV0);
++    await sendStableKey(client, [PEER_2], stableV0);
++    await vi.advanceTimersByTimeAsync(5_000);
++    // Both got their initial send plus their 5 s repeat.
++    expect(send).toHaveBeenCalledTimes(4);
++
++    // Rotating to index 1 cancels the pending 15 s repeats of both v0 sends.
++    await sendStableKey(client, [PEER_2], stableKeyPayload(1, SECRET_KEY_1));
++    await vi.advanceTimersByTimeAsync(60_000);
++
++    const v0Calls = send.mock.calls.filter(
++      (call) => call[2].media_key.index === 0,
++    );
++    const v1Calls = send.mock.calls.filter(
++      (call) => call[2].media_key.index === 1,
++    );
++    expect(v0Calls).toHaveLength(4);
++    expect(v1Calls).toHaveLength(3);
 +  });
 +
 +  it("never logs the key", async () => {
@@ -1702,6 +1751,13 @@ index 0000000..899e994
 +  return { keys: { index, key }, sent_ts: 1 };
 +}
 +
++function stableKeyPayload(
++  index: number,
++  key = SECRET_KEY,
++): { media_key: { index: number; key: string } } {
++  return { media_key: { index, key } };
++}
++
 +function keySendClient(): {
 +  client: KeySendClient;
 +  send: Mock<KeySendClient["encryptAndSendToDevice"]>;
@@ -1719,6 +1775,18 @@ index 0000000..899e994
 +): Promise<void> {
 +  await client.encryptAndSendToDevice(
 +    EventType.CallEncryptionKeysPrefix,
++    devices,
++    payload,
++  );
++}
++
++async function sendStableKey(
++  client: KeySendClient,
++  devices: { userId: string; deviceId: string }[],
++  payload: object = stableKeyPayload(0),
++): Promise<void> {
++  await client.encryptAndSendToDevice(
++    EventType.RTCEncryptionKey,
 +    devices,
 +    payload,
 +  );
@@ -1830,10 +1898,10 @@ index 0000000..899e994
 +}
 diff --git a/src/e2ee/keyRecovery.ts b/src/e2ee/keyRecovery.ts
 new file mode 100644
-index 0000000..83f8d39
+index 0000000..c178ae7
 --- /dev/null
 +++ b/src/e2ee/keyRecovery.ts
-@@ -0,0 +1,729 @@
+@@ -0,0 +1,739 @@
 +/*
 +Copyright 2026 Aqua Meet contributors
 +
@@ -2115,14 +2183,25 @@ index 0000000..83f8d39
 +
 +/** The key and its index of a call key payload, as one string, for comparing. */
 +function keyIdOf(payload: SendToDeviceArgs[2]): string {
-+  return JSON.stringify(payload["keys"] ?? null);
++  // Stable `m.rtc.encryption_key` carries `media_key`; legacy
++  // `io.element.call.encryption_keys` carries both `media_key` and deprecated `keys`.
++  return JSON.stringify(payload["media_key"] ?? payload["keys"] ?? null);
++}
++
++/** Whether a to-device event type carries a MatrixRTC media key. */
++function isCallKeyEventType(eventType: string): boolean {
++  return (
++    eventType === EventType.CallEncryptionKeysPrefix ||
++    eventType === EventType.RTCEncryptionKey
++  );
 +}
 +
 +const wrappedClients = new WeakMap<object, () => void>();
 +
 +/**
-+ * Makes the sending of call media keys more robust. Only the key event type is
-+ * touched, every other to-device message passes through as before.
++ * Makes the sending of call media keys more robust. Only the call-key event
++ * types (`io.element.call.encryption_keys` and `m.rtc.encryption_key`) are
++ * touched; every other to-device message passes through as before.
 + *
 + * The first attempt to send a key is exactly what the client does without this:
 + * the returned promise settles with its outcome as soon as it is known (js-sdk
@@ -2150,8 +2229,7 @@ index 0000000..83f8d39
 +  const send = client.encryptAndSendToDevice;
 +  const sender = new KeySender(client, send, gate);
 +  const wrapper: SendToDevice = async (...args) => {
-+    if (args[0] === EventType.CallEncryptionKeysPrefix)
-+      return sender.sendKey(args);
++    if (isCallKeyEventType(args[0])) return sender.sendKey(args);
 +    return send.apply(client, args);
 +  };
 +  client.encryptAndSendToDevice = wrapper;
@@ -2565,10 +2643,10 @@ index 0000000..83f8d39
 +}
 diff --git a/src/e2ee/keyRecoveryWiring.test.ts b/src/e2ee/keyRecoveryWiring.test.ts
 new file mode 100644
-index 0000000..fb23487
+index 0000000..ef59a05
 --- /dev/null
 +++ b/src/e2ee/keyRecoveryWiring.test.ts
-@@ -0,0 +1,429 @@
+@@ -0,0 +1,509 @@
 +/*
 +Copyright 2026 Aqua Meet contributors
 +
@@ -2628,19 +2706,27 @@ index 0000000..fb23487
 +  encrypted: boolean;
 +  content: Record<
 +    string,
-+    Record<string, { keys?: { index: number; key: string } }>
++    Record<
++      string,
++      {
++        keys?: { index: number; key: string };
++        media_key?: { index: number; key: string };
++      }
++    >
 +  >;
 +}
 +
 +let widgetApi: MockWidgetApi;
 +let client: MatrixClient;
 +let state: RoomState;
++let stickyEvents: MatrixEvent[];
 +let session: MatrixRTCSession;
 +
 +/** The host side of the widget API: records what the widget sends, can fail it. */
 +class MockWidgetApi extends EventEmitter {
 +  public start = vi.fn().mockResolvedValue(undefined);
 +  public getClientVersions = vi.fn().mockResolvedValue([]);
++  public hasCapability = vi.fn().mockReturnValue(true);
 +  public requestCapability = vi.fn().mockResolvedValue(undefined);
 +  public requestCapabilityForRoomTimeline = vi
 +    .fn()
@@ -2717,7 +2803,12 @@ index 0000000..fb23487
 +  widgetApi = new MockWidgetApi();
 +  client = createRoomWidgetClient(
 +    widgetApi as unknown as WidgetApi,
-+    { sendToDevice: [EventType.CallEncryptionKeysPrefix] },
++    {
++      sendToDevice: [
++        EventType.CallEncryptionKeysPrefix,
++        EventType.RTCEncryptionKey,
++      ],
++    },
 +    ROOM_ID,
 +    {
 +      baseUrl: "https://hs.example.org",
@@ -2729,13 +2820,14 @@ index 0000000..fb23487
 +  vi.spyOn(client, "doesServerSupportUnstableFeature").mockResolvedValue(true);
 +
 +  state = new RoomState(ROOM_ID);
++  stickyEvents = [];
 +  const room = Object.assign(new EventEmitter(), {
 +    roomId: ROOM_ID,
 +    currentState: state,
 +    getVersion: () => "10",
 +    hasMembershipState: () => true,
 +    getLiveTimeline: () => ({ getState: () => state }),
-+    _unstable_getStickyEvents: () => [],
++    _unstable_getStickyEvents: () => stickyEvents,
 +  }) as unknown as Room;
 +  client.store.storeRoom(room);
 +
@@ -2798,9 +2890,46 @@ index 0000000..fb23487
 +  await vi.advanceTimersByTimeAsync(0);
 +}
 +
++/** Bob is in the call via a sticky m.rtc.member event (MSC4354). */
++async function bobJoinsSticky(): Promise<void> {
++  stickyEvents = [
++    new MatrixEvent({
++      event_id: "$bob-sticky-membership",
++      type: EventType.RTCMembershipStable,
++      sender: BOB.userId,
++      room_id: ROOM_ID,
++      origin_server_ts: Date.now(),
++      msc4354_sticky: { duration_ms: 14_400_000 },
++      content: {
++        slot_id: `${SLOT.application}#${SLOT.id}`,
++        member: {
++          user_id: BOB.userId,
++          device_id: BOB.deviceId,
++          id: `${BOB.userId}:${BOB.deviceId}`,
++          membership: "join",
++        },
++        application: { type: SLOT.application },
++        transports: {
++          published: [
++            { type: "livekit", livekit_service_url: "https://sfu.example.org" },
++          ],
++          can_subscribe: ["livekit"],
++        },
++        sticky_key: `${BOB.userId}_${BOB.deviceId}_${SLOT.application}`,
++      },
++    }),
++  ];
++  await session.ensureRecalculateSessionMembers();
++  await vi.advanceTimersByTimeAsync(0);
++}
++
 +function keySends(): SentToDevice[] {
 +  return (widgetApi.sendToDevice as Mock).mock.calls
-+    .filter((call) => call[0] === EventType.CallEncryptionKeysPrefix)
++    .filter(
++      (call) =>
++        call[0] === EventType.CallEncryptionKeysPrefix ||
++        call[0] === EventType.RTCEncryptionKey,
++    )
 +    .map(([eventType, encrypted, content]) => ({
 +      eventType,
 +      encrypted,
@@ -2809,9 +2938,10 @@ index 0000000..fb23487
 +}
 +
 +function sentKeys(): string[] {
-+  return keySends().map(
-+    (send) => Object.values(send.content[BOB.userId])[0].keys!.key,
-+  );
++  return keySends().map((send) => {
++    const payload = Object.values(send.content[BOB.userId])[0];
++    return (payload.media_key ?? payload.keys)!.key;
++  });
 +}
 +
 +function membershipWrites(): { stateKey: string; content: object }[] {
@@ -2849,6 +2979,34 @@ index 0000000..fb23487
 +    expect(keySends()).toHaveLength(3);
 +    await vi.advanceTimersByTimeAsync(60_000);
 +    expect(keySends()).toHaveLength(3);
++    expect(new Set(sentKeys()).size).toBe(1);
++  });
++
++  it("repeats and retries stable m.rtc.encryption_key sends for a sticky-event peer", async () => {
++    widgetApi.sendToDevice.mockRejectedValueOnce(new Error("host timeout"));
++
++    await join();
++    await bobJoinsSticky();
++    await vi.advanceTimersByTimeAsync(KEY_DELAY_MS);
++
++    const first = keySends();
++    expect(first).toHaveLength(1);
++    expect(first[0].eventType).toBe(EventType.RTCEncryptionKey);
++    expect(first[0].encrypted).toBe(true);
++    expect(Object.values(first[0].content[BOB.userId])[0].keys).toBeUndefined();
++    expect(
++      Object.values(first[0].content[BOB.userId])[0].media_key,
++    ).toBeDefined();
++
++    // Retry after 2 s succeeds, then repeats 5 s and 15 s after the successful send.
++    await vi.advanceTimersByTimeAsync(2_000);
++    expect(keySends()).toHaveLength(2);
++    await vi.advanceTimersByTimeAsync(5_000);
++    expect(keySends()).toHaveLength(3);
++    await vi.advanceTimersByTimeAsync(10_000);
++    expect(keySends()).toHaveLength(4);
++    await vi.advanceTimersByTimeAsync(60_000);
++    expect(keySends()).toHaveLength(4);
 +    expect(new Set(sentKeys()).size).toBe(1);
 +  });
 +
@@ -3092,7 +3250,7 @@ index 0000000..c3a20ba
 +  });
 +});
 diff --git a/src/room/useLoadGroupCall.ts b/src/room/useLoadGroupCall.ts
-index 42464bb..6345483 100644
+index 4a66586..b871546 100644
 --- a/src/room/useLoadGroupCall.ts
 +++ b/src/room/useLoadGroupCall.ts
 @@ -35,6 +35,7 @@ import {
@@ -3103,32 +3261,32 @@ index 42464bb..6345483 100644
  
  export type GroupCallLoaded = {
    kind: "loaded";
-@@ -333,6 +334,9 @@ export const useLoadGroupCall = (
+@@ -338,6 +339,9 @@ export const useLoadGroupCall = (
        logger.debug(`Fetched / joined room ${roomIdOrAlias}`);
  
        const rtcSession = client.matrixRTC.getRoomSession(room);
 +      // Media key recovery (widget only) follows the join state and the keys of
 +      // this session.
 +      bindKeyRecoverySession(rtcSession);
-       return rtcSession;
+       return { room, rtcSession };
      };
  
 diff --git a/src/widget.test.ts b/src/widget.test.ts
-index 9081591..c4416e9 100644
+index 76d5302..6e11677 100644
 --- a/src/widget.test.ts
 +++ b/src/widget.test.ts
-@@ -5,13 +5,21 @@ SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Element-Commercial
+@@ -5,17 +5,22 @@ SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Element-Commercial
  Please see LICENSE in the repository root for full details.
  */
  
 -import { describe, expect, vi, it, beforeEach } from "vitest";
--import { createRoomWidgetClient, EventType } from "matrix-js-sdk";
 +import { describe, expect, vi, it, beforeEach, afterEach } from "vitest";
-+import {
-+  createRoomWidgetClient,
-+  EventType,
+ import {
+   createRoomWidgetClient,
+   EventType,
+   UNSTABLE_ELEMENT_FUNCTIONAL_USERS,
 +  type MatrixClient,
-+} from "matrix-js-sdk";
+ } from "matrix-js-sdk";
  
  import { getUrlParams } from "./UrlParams";
  import { initializeWidget } from "./widget";
@@ -3141,7 +3299,7 @@ index 9081591..c4416e9 100644
  
  vi.mock("matrix-js-sdk", { spy: true });
  const createRoomWidgetClientSpy = vi.mocked(createRoomWidgetClient);
-@@ -40,6 +48,11 @@ beforeEach(() => {
+@@ -44,6 +49,11 @@ beforeEach(() => {
    createRoomWidgetClientSpy.mockClear();
  });
  
@@ -3153,7 +3311,7 @@ index 9081591..c4416e9 100644
  describe("widget", () => {
    it("should create an embedded client with the correct params", () => {
      const widget = initializeWidget("ANYRTCAPP");
-@@ -135,6 +148,22 @@ describe("widget", () => {
+@@ -142,6 +152,22 @@ describe("widget", () => {
      expect(createRoomWidgetClientSpy.mock.calls[0][4]).toStrictEqual(false);
    });
  
@@ -3177,10 +3335,10 @@ index 9081591..c4416e9 100644
      initializeWidget("ANYRTCAPP", true);
      expect(createRoomWidgetClientSpy).toHaveBeenLastCalledWith(
 diff --git a/src/widget.ts b/src/widget.ts
-index f184700..3a39a1c 100644
+index 32efcba..b0e03ed 100644
 --- a/src/widget.ts
 +++ b/src/widget.ts
-@@ -19,6 +19,7 @@ import {
+@@ -20,6 +20,7 @@ import {
  
  import type { IWidgetApiRequest } from "matrix-widget-api";
  import { LazyEventEmitter } from "./LazyEventEmitter";
@@ -3188,7 +3346,7 @@ index f184700..3a39a1c 100644
  import { getUrlParams } from "./UrlParams";
  import { Config } from "./config/Config";
  import { seedSettingsFromConfig } from "./settings/settings";
-@@ -194,6 +195,7 @@ export const initializeWidget = (
+@@ -198,6 +199,7 @@ export const initializeWidget = (
          // ContentLoaded event will be sent as soon as the theme is set (see useTheme.ts)
          false,
        );

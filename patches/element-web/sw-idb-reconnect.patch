@@ -56,7 +56,7 @@ index fd43875..948c57a 100644
 +    });
  });
 diff --git a/apps/web/src/utils/StorageAccess.ts b/apps/web/src/utils/StorageAccess.ts
-index 5871904..08a16d2 100644
+index 8c8900a..561a4d6 100644
 --- a/apps/web/src/utils/StorageAccess.ts
 +++ b/apps/web/src/utils/StorageAccess.ts
 @@ -34,7 +34,19 @@ async function idbInit(): Promise<void> {
@@ -80,7 +80,7 @@ index 5871904..08a16d2 100644
          };
          request.onupgradeneeded = (): void => {
              const db = request.result;
-@@ -48,12 +60,25 @@ async function idbTransaction(
+@@ -48,16 +60,29 @@ async function idbTransaction(
      table: string,
      mode: IDBTransactionMode,
      fn: (objectStore: IDBObjectStore) => IDBRequest,
@@ -89,9 +89,15 @@ index 5871904..08a16d2 100644
      if (!idb) {
          await idbInit();
      }
+-    return new Promise((resolve, reject) => {
 +    let txn: IDBTransaction;
 +    try {
-+        txn = idb!.transaction([table], mode);
+         // Strict durability: this database holds the pickle key, whose loss
+         // makes the crypto store unreadable. Chromium's default (relaxed)
+         // durability does not flush on commit, so an unclean shutdown can lose
+         // a committed write (https://github.com/element-hq/element-web/issues/27969).
+-        const txn = idb!.transaction([table], mode, { durability: "strict" });
++        txn = idb!.transaction([table], mode, { durability: "strict" });
 +    } catch (e) {
 +        // A closed or closing connection throws InvalidStateError on every transaction: open a new one, once.
 +        if (!reopen || (e as Error | undefined)?.name !== "InvalidStateError") throw e;
@@ -102,8 +108,7 @@ index 5871904..08a16d2 100644
 +        idb = null;
 +        return idbTransaction(table, mode, fn, false);
 +    }
-     return new Promise((resolve, reject) => {
--        const txn = idb!.transaction([table], mode);
++    return new Promise((resolve, reject) => {
          txn.onerror = reject;
  
          const objectStore = txn.objectStore(table);
