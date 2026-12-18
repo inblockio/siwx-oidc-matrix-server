@@ -8271,7 +8271,7 @@ index 0000000..1ecba77
 +}
 diff --git a/apps/web/src/client-views/RoomSectionActions.test.ts b/apps/web/src/client-views/RoomSectionActions.test.ts
 new file mode 100644
-index 0000000..5f733a3
+index 0000000..2f12ea0
 --- /dev/null
 +++ b/apps/web/src/client-views/RoomSectionActions.test.ts
 @@ -0,0 +1,1047 @@
@@ -8317,7 +8317,7 @@ index 0000000..5f733a3
 +    removeSection: vi.fn(),
 +    reorderSection: vi.fn(),
 +}));
-+vi.mock("../stores/room-list-v3/RoomListStoreV3", () => ({ default: { instance: store } }));
++vi.mock("../contexts/SDKContextClass", () => ({ SDKContextClass: { instance: { roomListStore: store } } }));
 +
 +/* M6 B1: the outcome of each section action is read where the view-model leaves it (the room's own tags, the dialog's answer). */
 +const A = "element.io.section.aaa";
@@ -9324,7 +9324,7 @@ index 0000000..5f733a3
 +});
 diff --git a/apps/web/src/client-views/RoomSectionActions.ts b/apps/web/src/client-views/RoomSectionActions.ts
 new file mode 100644
-index 0000000..8f43312
+index 0000000..fc53a22
 --- /dev/null
 +++ b/apps/web/src/client-views/RoomSectionActions.ts
 @@ -0,0 +1,331 @@
@@ -9348,7 +9348,7 @@ index 0000000..8f43312
 +
 +import { DefaultTagID } from "../stores/room-list-v3/skip-list/tag";
 +import { isCustomSectionTag } from "../stores/room-list-v3/section";
-+import RoomListStoreV3 from "../stores/room-list-v3/RoomListStoreV3";
++import { SDKContextClass } from "../contexts/SDKContextClass";
 +import SettingsStore from "../settings/SettingsStore";
 +import { toActionError } from "./actions";
 +import { DM_LOCK_CAP_MS, dialogAction, openedDialog, ROOM_ACTION_TIMEOUT_MS } from "./RoomActions";
@@ -9460,7 +9460,7 @@ index 0000000..8f43312
 +        }
 +        let created: Promise<string | undefined> | undefined;
 +        const dialog = await openedDialog(() => {
-+            created = RoomListStoreV3.instance.createSection(room?.roomId);
++            created = SDKContextClass.instance.roomListStore.createSection(room?.roomId);
 +        });
 +        const [name, roomsToTag] = await dialog.finished;
 +        if (!name) {
@@ -9505,7 +9505,7 @@ index 0000000..8f43312
 +    return dialogAction(async () => {
 +        let edited: Promise<void> | undefined;
 +        const dialog = await openedDialog(() => {
-+            edited = RoomListStoreV3.instance.editSection(tag);
++            edited = SDKContextClass.instance.roomListStore.editSection(tag);
 +        });
 +        const [name] = await dialog.finished;
 +        if (!name) {
@@ -9533,7 +9533,7 @@ index 0000000..8f43312
 +    return dialogAction(async () => {
 +        let removed: Promise<void> | undefined;
 +        const dialog = await openedDialog(() => {
-+            removed = RoomListStoreV3.instance.removeSection(tag, isEmpty);
++            removed = SDKContextClass.instance.roomListStore.removeSection(tag, isEmpty);
 +        });
 +        const [confirmed] = await dialog.finished;
 +        if (!confirmed) {
@@ -9612,7 +9612,7 @@ index 0000000..8f43312
 +        const until = Date.now() + ROOM_ACTION_TIMEOUT_MS;
 +        let timer: ReturnType<typeof setTimeout> | undefined;
 +        try {
-+            const store = RoomListStoreV3.instance.reorderSection(tag, neighbour);
++            const store = SDKContextClass.instance.roomListStore.reorderSection(tag, neighbour);
 +            const written = await Promise.race([
 +                store.then(() => true),
 +                new Promise<false>((resolve) => {
@@ -9661,7 +9661,7 @@ index 0000000..8f43312
 +}
 diff --git a/apps/web/src/client-views/RoomSortAction.test.ts b/apps/web/src/client-views/RoomSortAction.test.ts
 new file mode 100644
-index 0000000..fdda199
+index 0000000..e9ed104
 --- /dev/null
 +++ b/apps/web/src/client-views/RoomSortAction.test.ts
 @@ -0,0 +1,339 @@
@@ -9701,7 +9701,7 @@ index 0000000..fdda199
 +    ModalManagerEvent: { Opened: "opened", Closed: "closed" },
 +}));
 +const store = vi.hoisted(() => ({ resort: vi.fn() }));
-+vi.mock("../stores/room-list-v3/RoomListStoreV3", () => ({ default: { instance: store } }));
++vi.mock("../contexts/SDKContextClass", () => ({ SDKContextClass: { instance: { roomListStore: store } } }));
 +const settings = vi.hoisted(() => ({
 +    values: {} as Record<string, unknown>,
 +    /** The beta features `getFeatureSettingNames` lists (name -> `getBetaInfo`); none by default. */
@@ -10006,7 +10006,7 @@ index 0000000..fdda199
 +});
 diff --git a/apps/web/src/client-views/RoomSortAction.ts b/apps/web/src/client-views/RoomSortAction.ts
 new file mode 100644
-index 0000000..3bf5948
+index 0000000..688b54f
 --- /dev/null
 +++ b/apps/web/src/client-views/RoomSortAction.ts
 @@ -0,0 +1,132 @@
@@ -10039,7 +10039,7 @@ index 0000000..3bf5948
 +import { Action } from "../dispatcher/actions";
 +import { type OpenToTabPayload } from "../dispatcher/payloads/OpenToTabPayload";
 +import { UserTab } from "../components/views/dialogs/UserTab";
-+import RoomListStoreV3 from "../stores/room-list-v3/RoomListStoreV3";
++import { SDKContextClass } from "../contexts/SDKContextClass";
 +import { SortingAlgorithm } from "../stores/room-list-v3/skip-list/sorters";
 +import SettingsStore from "../settings/SettingsStore";
 +import SdkConfig from "../SdkConfig";
@@ -10121,7 +10121,7 @@ index 0000000..3bf5948
 +    }
 +    const algorithm = ALGORITHM[option];
 +    try {
-+        RoomListStoreV3.instance.resort(algorithm);
++        SDKContextClass.instance.roomListStore.resort(algorithm);
 +    } catch (e) {
 +        // The store is not ready (no skip list or client yet).
 +        throw new ClientViewActionError("failed", e instanceof Error ? e.message : String(e));
@@ -11663,7 +11663,7 @@ index 0000000..38d5517
 +});
 diff --git a/apps/web/src/client-views/ViewModelBridge.test.ts b/apps/web/src/client-views/ViewModelBridge.test.ts
 new file mode 100644
-index 0000000..4185b65
+index 0000000..39a5759
 --- /dev/null
 +++ b/apps/web/src/client-views/ViewModelBridge.test.ts
 @@ -0,0 +1,3954 @@
@@ -11842,7 +11842,10 @@ index 0000000..4185b65
 +    const eventUtils = { canEdit: true, canDownload: true, canCopyMarkdown: true };
 +    const pins = { pinned: false, canPin: true, canUnpin: true, press: undefined as undefined | (() => Promise<void>) };
 +    const roomLists: Array<InstanceType<typeof FakeVm<{ sections: { roomIds: string[] }[] }>>> = [];
-+    const sdkContext: { roomViewStore?: { getRoomId: () => string | null } } = {};
++    const sdkContext: {
++        roomViewStore?: { getRoomId: () => string | null };
++        roomListStore: { on: Mock; off: Mock };
++    } = { roomListStore: { on: vi.fn(), off: vi.fn() } };
 +
 +    return {
 +        sendText: vi.fn(),
@@ -11912,7 +11915,6 @@ index 0000000..4185b65
 +}));
 +vi.mock("../stores/room-list-v3/RoomListStoreV3", () => ({
 +    RoomListStoreV3Event: { ListsUpdate: "ListsUpdate" },
-+    default: { instance: { on: vi.fn(), off: vi.fn() } },
 +}));
 +vi.mock("../viewmodels/menus/UserMenuViewModel", () => ({
 +    UserMenuViewModel: class extends h.FakeVm<object> {
@@ -12056,7 +12058,6 @@ index 0000000..4185b65
 +    presentableTextForFile: (content: { filename?: string; body?: string }) => content.filename ?? content.body,
 +}));
 +vi.mock("../viewmodels/message-body/UrlPreviewGroupViewModel", () => ({
-+    BUNDLED_LINK_PREVIEWS: "com.beeper.linkpreviews",
 +    UrlPreviewGroupViewModel: class extends h.FakeVm<Record<string, unknown>> {
 +        public hidden = false;
 +        public elements: Array<{ html: string; links: string[] }> = [];
@@ -14973,7 +14974,7 @@ index 0000000..4185b65
 +                mxEvent: ev,
 +                visible: true,
 +                mediaVisible: true,
-+                urlPreviewKind: "fetchonly",
++                urlPreviewKind: "preferbundled",
 +                moduleUrlPreviewApi: { module: "url-preview-api" },
 +            });
 +            // the view-model finds its links in an element: the body, linkified as the tile shows it, after this read
@@ -15082,7 +15083,7 @@ index 0000000..4185b65
 +                expect(seen).toContain("timeline");
 +                readWith(ev);
 +                expect(h.urlPreviewVms).toHaveLength(1);
-+                expect(h.urlPreviewVms[0].props).toMatchObject({ visible: true, urlPreviewKind: "fetchonly" });
++                expect(h.urlPreviewVms[0].props).toMatchObject({ visible: true, urlPreviewKind: "preferbundled" });
 +                b.dispose();
 +            });
 +
@@ -15110,17 +15111,16 @@ index 0000000..4185b65
 +            expect(h.urlPreviewVms).toHaveLength(0);
 +        });
 +
-+        it("an encrypted room with the e2ee setting on is bundled-only when the bundle feature and its option are on", () => {
++        it("an encrypted room with the e2ee setting on is bundled-only when the bundled-only option is on", () => {
 +            h.roomEncrypted.value = true;
 +            h.settings.urlPreviewsEnabled_e2ee = true;
-+            h.settings.feature_msc4095_url_preview_bundle = true;
 +            h.settings.urlPreviewsEnabled_e2ee_bundled_only = true;
 +            read(textEvent("$b", linkText));
 +            expect(h.urlPreviewVms[0].props).toMatchObject({ visible: true, urlPreviewKind: "bundledonly" });
 +        });
 +
-+        it("with the bundle feature on, a plain room prefers the bundle", () => {
-+            h.settings.feature_msc4095_url_preview_bundle = true;
++        it("a plain room prefers the bundle even when the e2ee bundled-only option is on", () => {
++            h.settings.urlPreviewsEnabled_e2ee_bundled_only = true;
 +            read(textEvent("$p", linkText));
 +            expect(h.urlPreviewVms[0].props).toMatchObject({ urlPreviewKind: "preferbundled" });
 +        });
@@ -15623,10 +15623,10 @@ index 0000000..4185b65
 +});
 diff --git a/apps/web/src/client-views/ViewModelBridge.ts b/apps/web/src/client-views/ViewModelBridge.ts
 new file mode 100644
-index 0000000..0ba5cc3
+index 0000000..a1a4a46
 --- /dev/null
 +++ b/apps/web/src/client-views/ViewModelBridge.ts
-@@ -0,0 +1,2989 @@
+@@ -0,0 +1,2984 @@
 +/*
 + * Copyright 2026 inblock.io
 + *
@@ -15688,11 +15688,8 @@ index 0000000..0ba5cc3
 +import { ImageBodyViewModel } from "../viewmodels/message-body/ImageBodyViewModel";
 +import { VideoBodyViewModel } from "../viewmodels/message-body/VideoBodyViewModel";
 +import { FileBodyViewModel } from "../viewmodels/message-body/FileBodyViewModel";
-+import {
-+    BUNDLED_LINK_PREVIEWS,
-+    UrlPreviewGroupViewModel,
-+    type UrlPreviewKind,
-+} from "../viewmodels/message-body/UrlPreviewGroupViewModel";
++import { UrlPreviewGroupViewModel, type UrlPreviewKind } from "../viewmodels/message-body/UrlPreviewGroupViewModel";
++import { getBundledUrlPreviews } from "../utils/bundledUrlPreviews";
 +import { ModuleApi } from "../modules/Api";
 +import { bodyToNode } from "../HtmlUtils";
 +import { presentableTextForFile } from "../utils/FileUtils";
@@ -15756,7 +15753,7 @@ index 0000000..0ba5cc3
 +import DMRoomMap from "../utils/DMRoomMap";
 +import { type LocalRoom, LocalRoomState } from "../models/LocalRoom";
 +import { DefaultTagID } from "../stores/room-list-v3/skip-list/tag";
-+import RoomListStoreV3, { RoomListStoreV3Event } from "../stores/room-list-v3/RoomListStoreV3";
++import { RoomListStoreV3Event } from "../stores/room-list-v3/RoomListStoreV3";
 +import { toActionError } from "./actions";
 +import {
 +    type ActionOutcome,
@@ -16538,7 +16535,6 @@ index 0000000..0ba5cc3
 +                timelineRenderingType: TimelineRenderingType.Room,
 +                refIFrame: { current: null } as unknown as RefObject<HTMLIFrameElement>,
 +                refLink: { current: null } as unknown as RefObject<HTMLAnchorElement>,
-+                documentPreviewsEnabled: false,
 +            });
 +        }
 +        const unsubscribeVm = vm.subscribe(this.changed);
@@ -16638,12 +16634,11 @@ index 0000000..0ba5cc3
 +     */
 +    public urlPreviews(): ViewUrlPreview[] | undefined {
 +        const content: Record<string, unknown> = this.ev.isRedacted() ? {} : this.ev.getContent();
-+        const bundle = content[BUNDLED_LINK_PREVIEWS];
++        const bundle = getBundledUrlPreviews(content);
 +        const str = (value: unknown): string => (typeof value === "string" ? value : "");
 +        const text = `${str(content.body)}\n${str(content.formatted_body)}`;
 +        const textual = [MsgType.Text, MsgType.Notice, MsgType.Emote].includes(content.msgtype as MsgType);
-+        const candidate =
-+            !this.disposed && textual && (/https?:\/\//i.test(text) || (Array.isArray(bundle) && bundle.length > 0));
++        const candidate = !this.disposed && textual && (/https?:\/\//i.test(text) || !!bundle?.length);
 +        if (!candidate) {
 +            this.releaseUrlPreview();
 +            return undefined;
@@ -16653,11 +16648,10 @@ index 0000000..0ba5cc3
 +        // re-emits the timeline when the answer settles).
 +        if (!this.isEncryptionSettled()) return undefined;
 +        const visible = !!SettingsStore.getValue(encrypted ? "urlPreviewsEnabled_e2ee" : "urlPreviewsEnabled");
-+        const kind: UrlPreviewKind = SettingsStore.getValue("feature_msc4095_url_preview_bundle")
-+            ? encrypted && SettingsStore.getValue("urlPreviewsEnabled_e2ee_bundled_only")
++        const kind: UrlPreviewKind =
++            encrypted && SettingsStore.getValue("urlPreviewsEnabled_e2ee_bundled_only")
 +                ? "bundledonly"
-+                : "preferbundled"
-+            : "fetchonly";
++                : "preferbundled";
 +        const mediaVisible = getMediaVisibility(this.ev, this.client);
 +        // The kind is a prop the view-model cannot change.
 +        if (this.urlPreview && this.urlPreview.kind !== kind) this.releaseUrlPreview();
@@ -16670,7 +16664,6 @@ index 0000000..0ba5cc3
 +                ["urlPreviewsEnabled", null],
 +                ["urlPreviewsEnabled_e2ee", null],
 +                ["urlPreviewsEnabled_e2ee_bundled_only", null],
-+                ["feature_msc4095_url_preview_bundle", null],
 +                ["mediaPreviewConfig", this.ev.getRoomId() ?? null],
 +                ["showMediaEventIds", null],
 +            ]),
@@ -16875,17 +16868,19 @@ index 0000000..0ba5cc3
 +    }
 +
 +    public constructor(private readonly client: MatrixClient) {
++        const roomListStore = SDKContextClass.instance.roomListStore;
 +        this.roomList = new RoomListViewModel({
 +            client,
 +            roomViewStore: SDKContextClass.instance.roomViewStore,
 +            spaceStore: SDKContextClass.instance.spaceStore,
++            roomListStore,
 +        });
 +        this.disposers.push(this.roomList.subscribe(() => this.syncRooms()));
 +        // A room joining or leaving a collapsed section changes no snapshot (collapsed sections hold no room ids there);
 +        // the list's own listener ran first on this event, so its room ids are current.
 +        const onListsUpdate = (): void => this.syncRooms();
-+        RoomListStoreV3.instance.on(RoomListStoreV3Event.ListsUpdate, onListsUpdate);
-+        this.disposers.push(() => RoomListStoreV3.instance.off(RoomListStoreV3Event.ListsUpdate, onListsUpdate));
++        roomListStore.on(RoomListStoreV3Event.ListsUpdate, onListsUpdate);
++        this.disposers.push(() => roomListStore.off(RoomListStoreV3Event.ListsUpdate, onListsUpdate));
 +        this.userMenu = new UserMenuViewModel(
 +            { ownProfileStore: OwnProfileStore.instance },
 +            defaultDispatcher,
@@ -18618,10 +18613,10 @@ index 0000000..0ba5cc3
 +}
 diff --git a/apps/web/src/client-views/ViewModelBridgeCall.test.ts b/apps/web/src/client-views/ViewModelBridgeCall.test.ts
 new file mode 100644
-index 0000000..c845965
+index 0000000..430f999
 --- /dev/null
 +++ b/apps/web/src/client-views/ViewModelBridgeCall.test.ts
-@@ -0,0 +1,354 @@
+@@ -0,0 +1,358 @@
 +/*
 + * Copyright 2026 inblock.io
 + *
@@ -18631,7 +18626,7 @@ index 0000000..c845965
 +
 +// @vitest-environment happy-dom
 +
-+import { describe, it, expect, beforeEach, vi } from "vitest";
++import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 +import { type MatrixClient } from "matrix-js-sdk/src/matrix";
 +
 +import { ViewModelBridge } from "./ViewModelBridge";
@@ -18685,7 +18680,6 @@ index 0000000..c845965
 +}));
 +vi.mock("../stores/room-list-v3/RoomListStoreV3", () => ({
 +    RoomListStoreV3Event: { ListsUpdate: "ListsUpdate" },
-+    default: { instance: { on: vi.fn(), off: vi.fn() } },
 +}));
 +vi.mock("../viewmodels/menus/UserMenuViewModel", () => ({
 +    UserMenuViewModel: class extends h.FakeVm<object> {
@@ -18721,6 +18715,7 @@ index 0000000..c845965
 +vi.mock("../contexts/SDKContextClass", () => ({
 +    SDKContextClass: {
 +        instance: {
++            roomListStore: { on: vi.fn(), off: vi.fn() },
 +            roomViewStore: { getRoomId: () => null },
 +            callStore: { name: "callStore" },
 +            latestRtcNotificationEventStore: { name: "latest" },
@@ -18775,6 +18770,10 @@ index 0000000..c845965
 +            off: vi.fn(),
 +        } as unknown as MatrixClient;
 +        bridge = new ViewModelBridge(client);
++    });
++
++    afterEach(() => {
++        bridge?.dispose();
 +    });
 +
 +    const ongoingRoom = (): unknown => {
@@ -18978,10 +18977,10 @@ index 0000000..c845965
 +});
 diff --git a/apps/web/src/client-views/ViewModelBridgeEncryption.test.ts b/apps/web/src/client-views/ViewModelBridgeEncryption.test.ts
 new file mode 100644
-index 0000000..47f12ea
+index 0000000..b5e4fe4
 --- /dev/null
 +++ b/apps/web/src/client-views/ViewModelBridgeEncryption.test.ts
-@@ -0,0 +1,333 @@
+@@ -0,0 +1,337 @@
 +/*
 + * Copyright 2026 inblock.io
 + *
@@ -18991,7 +18990,7 @@ index 0000000..47f12ea
 +
 +// @vitest-environment happy-dom
 +
-+import { describe, it, expect, beforeEach, vi } from "vitest";
++import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 +import { type MatrixClient } from "matrix-js-sdk/src/matrix";
 +
 +import { ViewModelBridge } from "./ViewModelBridge";
@@ -19046,7 +19045,6 @@ index 0000000..47f12ea
 +}));
 +vi.mock("../stores/room-list-v3/RoomListStoreV3", () => ({
 +    RoomListStoreV3Event: { ListsUpdate: "ListsUpdate" },
-+    default: { instance: { on: vi.fn(), off: vi.fn() } },
 +}));
 +vi.mock("../viewmodels/menus/UserMenuViewModel", () => ({
 +    UserMenuViewModel: class extends h.FakeVm<object> {
@@ -19082,6 +19080,7 @@ index 0000000..47f12ea
 +vi.mock("../contexts/SDKContextClass", () => ({
 +    SDKContextClass: {
 +        instance: {
++            roomListStore: { on: vi.fn(), off: vi.fn() },
 +            roomViewStore: { getRoomId: () => null },
 +            callStore: { name: "callStore" },
 +            latestRtcNotificationEventStore: { name: "latest" },
@@ -19152,6 +19151,10 @@ index 0000000..47f12ea
 +        bridge = new ViewModelBridge(client);
 +        emitted = [];
 +        bridge.onChange((event) => emitted.push(event));
++    });
++
++    afterEach(() => {
++        bridge?.dispose();
 +    });
 +
 +    it("hands over the encryption event as a message of kind other with the state `enabled`, built the way Element's tile builds it", () => {
@@ -19317,10 +19320,10 @@ index 0000000..47f12ea
 +});
 diff --git a/apps/web/src/client-views/ViewModelBridgeQuickReact.test.ts b/apps/web/src/client-views/ViewModelBridgeQuickReact.test.ts
 new file mode 100644
-index 0000000..cc98469
+index 0000000..03ce852
 --- /dev/null
 +++ b/apps/web/src/client-views/ViewModelBridgeQuickReact.test.ts
-@@ -0,0 +1,266 @@
+@@ -0,0 +1,265 @@
 +/*
 + * Copyright 2026 inblock.io
 + *
@@ -19343,7 +19346,6 @@ index 0000000..cc98469
 +import { stubClient, flushPromises } from "test-utils";
 +
 +import { ViewModelBridge } from "./ViewModelBridge";
-+import RoomListStoreV3 from "../stores/room-list-v3/RoomListStoreV3";
 +import { SDKContextClass } from "../contexts/SDKContextClass";
 +import { CHATS_TAG } from "../stores/room-list-v3/section";
 +import DMRoomMap from "../utils/DMRoomMap";
@@ -19455,11 +19457,11 @@ index 0000000..cc98469
 +        sendEvent = vi.fn(async () => ({ event_id: "$sent" }));
 +        (client as unknown as { sendEvent: unknown }).sendEvent = sendEvent;
 +        DMRoomMap.setShared({ getUserIdForRoomId: vi.fn().mockReturnValue(null) } as unknown as DMRoomMap);
-+        vi.spyOn(RoomListStoreV3.instance, "getSortedRoomsInActiveSpace").mockImplementation(() => ({
++        vi.spyOn(SDKContextClass.instance.roomListStore, "getSortedRoomsInActiveSpace").mockImplementation(() => ({
 +            spaceId: "home",
 +            sections: [{ tag: CHATS_TAG, rooms: [] }],
 +        }));
-+        vi.spyOn(RoomListStoreV3.instance, "isLoadingRooms", "get").mockReturnValue(false);
++        vi.spyOn(SDKContextClass.instance.roomListStore, "isLoadingRooms", "get").mockReturnValue(false);
 +        vi.spyOn(SDKContextClass.instance.spaceStore, "activeSpaceRoom", "get").mockReturnValue(null);
 +        vi.spyOn(SDKContextClass.instance.roomViewStore, "getRoomId").mockImplementation(() => null);
 +        bridge = new ViewModelBridge(client);
@@ -19589,10 +19591,10 @@ index 0000000..cc98469
 +});
 diff --git a/apps/web/src/client-views/ViewModelBridgeRooms.test.ts b/apps/web/src/client-views/ViewModelBridgeRooms.test.ts
 new file mode 100644
-index 0000000..87245ba
+index 0000000..23fddd3
 --- /dev/null
 +++ b/apps/web/src/client-views/ViewModelBridgeRooms.test.ts
-@@ -0,0 +1,725 @@
+@@ -0,0 +1,735 @@
 +/*
 + * Copyright 2026 inblock.io
 + *
@@ -19602,7 +19604,7 @@ index 0000000..87245ba
 +
 +// @vitest-environment happy-dom
 +
-+import { describe, it, expect, beforeEach, vi } from "vitest";
++import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 +import { ClientEvent, type MatrixClient, type Room } from "matrix-js-sdk/src/matrix";
 +
 +import { ViewModelBridge } from "./ViewModelBridge";
@@ -19686,10 +19688,16 @@ index 0000000..87245ba
 +}));
 +vi.mock("../stores/room-list-v3/RoomListStoreV3", () => ({
 +    RoomListStoreV3Event: { ListsUpdate: "ListsUpdate" },
-+    default: {
++}));
++vi.mock("../contexts/SDKContextClass", () => ({
++    SDKContextClass: {
 +        instance: {
-+            on: (_e: string, cb: () => void) => h.store.listeners.add(cb),
-+            off: (_e: string, cb: () => void) => h.store.listeners.delete(cb),
++            roomListStore: {
++                on: (_e: string, cb: () => void) => h.store.listeners.add(cb),
++                off: (_e: string, cb: () => void) => h.store.listeners.delete(cb),
++            },
++            roomViewStore: { getRoomId: () => null },
++            spaceStore: {},
 +        },
 +    },
 +}));
@@ -19760,6 +19768,10 @@ index 0000000..87245ba
 +            off: vi.fn(),
 +        } as unknown as MatrixClient;
 +        bridge = new ViewModelBridge(client);
++    });
++
++    afterEach(() => {
++        bridge?.dispose();
 +    });
 +
 +    it("marks an invited room in the room list and a joined one as joined", () => {
@@ -20320,10 +20332,10 @@ index 0000000..87245ba
 +});
 diff --git a/apps/web/src/client-views/ViewModelBridgeSort.test.ts b/apps/web/src/client-views/ViewModelBridgeSort.test.ts
 new file mode 100644
-index 0000000..733a701
+index 0000000..f4e8f67
 --- /dev/null
 +++ b/apps/web/src/client-views/ViewModelBridgeSort.test.ts
-@@ -0,0 +1,112 @@
+@@ -0,0 +1,114 @@
 +/*
 + * Copyright 2026 inblock.io
 + *
@@ -20338,10 +20350,11 @@ index 0000000..733a701
 +import { stubClient, flushPromises, mkStubRoom } from "test-utils";
 +
 +import { ViewModelBridge } from "./ViewModelBridge";
-+import RoomListStoreV3, { RoomListStoreV3Event } from "../stores/room-list-v3/RoomListStoreV3";
++import { RoomListStoreV3Event } from "../stores/room-list-v3/RoomListStoreV3";
 +import { SortingAlgorithm } from "../stores/room-list-v3/skip-list/sorters";
 +import { SDKContextClass } from "../contexts/SDKContextClass";
 +import { CHATS_TAG } from "../stores/room-list-v3/section";
++import { RoomNotificationStateStore } from "../stores/notifications/RoomNotificationStateStore";
 +import DMRoomMap from "../utils/DMRoomMap";
 +
 +/*
@@ -20362,7 +20375,7 @@ index 0000000..733a701
 +    const storeShows = (next: Room[], algorithm?: SortingAlgorithm): void => {
 +        order = next;
 +        if (algorithm) sort = algorithm;
-+        RoomListStoreV3.instance.emit(RoomListStoreV3Event.ListsUpdate);
++        SDKContextClass.instance.roomListStore.emit(RoomListStoreV3Event.ListsUpdate);
 +    };
 +
 +    beforeEach(() => {
@@ -20375,18 +20388,19 @@ index 0000000..733a701
 +        order = [charlie, bravo, alpha];
 +        openRoomId = null;
 +        DMRoomMap.setShared({ getUserIdForRoomId: vi.fn().mockReturnValue(null) } as unknown as DMRoomMap);
-+        vi.spyOn(RoomListStoreV3.instance, "getSortedRoomsInActiveSpace").mockImplementation(() => ({
++        vi.spyOn(SDKContextClass.instance.roomListStore, "getSortedRoomsInActiveSpace").mockImplementation(() => ({
 +            spaceId: "home",
 +            sections: [{ tag: CHATS_TAG, rooms: order }],
 +        }));
-+        vi.spyOn(RoomListStoreV3.instance, "isLoadingRooms", "get").mockReturnValue(false);
-+        vi.spyOn(RoomListStoreV3.instance, "activeSortAlgorithm", "get").mockImplementation(() => sort);
++        vi.spyOn(SDKContextClass.instance.roomListStore, "isLoadingRooms", "get").mockReturnValue(false);
++        vi.spyOn(SDKContextClass.instance.roomListStore, "activeSortAlgorithm", "get").mockImplementation(() => sort);
 +        vi.spyOn(SDKContextClass.instance.spaceStore, "activeSpaceRoom", "get").mockReturnValue(null);
 +        vi.spyOn(SDKContextClass.instance.roomViewStore, "getRoomId").mockImplementation(() => openRoomId);
 +    });
 +
 +    afterEach(() => {
 +        bridge?.dispose?.();
++        RoomNotificationStateStore.instance.clearRoomStates();
 +        vi.restoreAllMocks();
 +    });
 +
@@ -21360,7 +21374,7 @@ index 0000000..169562d
 +});
 diff --git a/apps/web/src/client-views/mapping.ts b/apps/web/src/client-views/mapping.ts
 new file mode 100644
-index 0000000..4ca921d
+index 0000000..864008c
 --- /dev/null
 +++ b/apps/web/src/client-views/mapping.ts
 @@ -0,0 +1,342 @@
@@ -21697,7 +21711,7 @@ index 0000000..4ca921d
 +        ...(p.image
 +            ? {
 +                  image: {
-+                      url: p.image.imageThumb,
++                      url: p.image.imageThumb ?? p.image.imageFull,
 +                      ...(p.image.width !== undefined ? { width: p.image.width } : {}),
 +                      ...(p.image.height !== undefined ? { height: p.image.height } : {}),
 +                      ...(p.image.alt ? { alt: p.image.alt } : {}),
@@ -22629,10 +22643,10 @@ index 0000000..44d4cb4
 +/** The property under which the host exposes the bridge, on its own window and on the kit's frame window. */
 +export const BRIDGE_GLOBAL = "__clientViewBridge";
 diff --git a/apps/web/src/components/structures/LoggedInView.tsx b/apps/web/src/components/structures/LoggedInView.tsx
-index 58666e3..75b081d 100644
+index 89611bc..9dc2798 100644
 --- a/apps/web/src/components/structures/LoggedInView.tsx
 +++ b/apps/web/src/components/structures/LoggedInView.tsx
-@@ -58,6 +58,7 @@ import { KeyBindingAction } from "../../accessibility/KeyboardShortcuts";
+@@ -57,6 +57,7 @@ import { KeyBindingAction } from "../../accessibility/KeyboardShortcuts";
  import { type SwitchSpacePayload } from "../../dispatcher/payloads/SwitchSpacePayload";
  import LeftPanelLiveShareWarning from "../views/beacon/LeftPanelLiveShareWarning";
  import HomePage from "./HomePage";
@@ -22640,7 +22654,7 @@ index 58666e3..75b081d 100644
  import { PipContainer } from "./PipContainer";
  import { monitorSyncedPushRules } from "../../utils/pushRules/monitorSyncedPushRules";
  import { MatrixClientContextProvider } from "./MatrixClientContextProvider";
-@@ -618,6 +619,10 @@ class LoggedInView extends React.Component<IProps, IState> {
+@@ -617,6 +618,10 @@ class LoggedInView extends React.Component<IProps, IState> {
      };
  
      public render(): React.ReactNode {
@@ -22652,7 +22666,7 @@ index 58666e3..75b081d 100644
  
          const moduleRenderer = this.props.page_type
 diff --git a/apps/web/src/components/structures/MatrixChat.test.tsx b/apps/web/src/components/structures/MatrixChat.test.tsx
-index 4beabbf..56cc84a 100644
+index a073610..52a2f25 100644
 --- a/apps/web/src/components/structures/MatrixChat.test.tsx
 +++ b/apps/web/src/components/structures/MatrixChat.test.tsx
 @@ -79,6 +79,8 @@ import { ShareFormat } from "../../dispatcher/payloads/SharePayload.ts";
@@ -22663,8 +22677,8 @@ index 4beabbf..56cc84a 100644
 +import { markHostPanelSlotMounted } from "../../client-views/hostPanelSlot";
  import { type QrLoginCredentials } from "../../components/views/auth/LoginWithQR.tsx";
  import { storeAuthContext } from "../../utils/oauth/persistOAuthSettings.ts";
- 
-@@ -392,6 +394,41 @@ describe("<MatrixChat />", () => {
+ import { shouldShowComponent } from "../../customisations/helpers/UIComponents";
+@@ -398,6 +400,41 @@ describe("<MatrixChat />", () => {
          });
      });
  
@@ -22707,10 +22721,10 @@ index 4beabbf..56cc84a 100644
          getComponent();
  
 diff --git a/apps/web/src/components/structures/MatrixChat.tsx b/apps/web/src/components/structures/MatrixChat.tsx
-index 40fdedd..0de5e3c 100644
+index 4624d24..5836f48 100644
 --- a/apps/web/src/components/structures/MatrixChat.tsx
 +++ b/apps/web/src/components/structures/MatrixChat.tsx
-@@ -150,6 +150,7 @@ import { type URLParams } from "../../vector/url_utils.ts";
+@@ -151,6 +151,7 @@ import { type URLParams } from "../../vector/url_utils.ts";
  import { type QrLoginCredentials } from "../views/auth/LoginWithQR.tsx";
  import { configureFromCompletedOAuthLogin } from "../../Lifecycle";
  import { LegacyCryptoUnsupportedViewModel } from "../../viewmodels/crypto/legacyCryptoUnsupportedViewModel.ts";
@@ -22718,7 +22732,7 @@ index 40fdedd..0de5e3c 100644
  
  const AUTH_SCREENS = ["register", "mobile_register", "login", "forgot_password", "start_sso", "start_cas", "welcome"];
  
-@@ -921,6 +922,8 @@ export default class MatrixChat extends React.PureComponent<IProps, IState> {
+@@ -925,6 +926,8 @@ export default class MatrixChat extends React.PureComponent<IProps, IState> {
                  void SettingsStore.setValue("pseudonymousAnalyticsOptIn", null, SettingLevel.ACCOUNT, false);
                  break;
              case Action.ShowThread: {
@@ -22728,10 +22742,10 @@ index 40fdedd..0de5e3c 100644
  
                  const threadViewCard = {
 diff --git a/apps/web/src/components/structures/PipContainer.test.tsx b/apps/web/src/components/structures/PipContainer.test.tsx
-index a9dbe53..0454f6d 100644
+index 1ad573d..ef9bd2b 100644
 --- a/apps/web/src/components/structures/PipContainer.test.tsx
 +++ b/apps/web/src/components/structures/PipContainer.test.tsx
-@@ -268,4 +268,14 @@ describe("PipContainer", () => {
+@@ -286,4 +286,14 @@ describe("PipContainer", () => {
  
          WidgetStore.instance.removeVirtualWidget("1", room.roomId);
      });
@@ -22760,15 +22774,15 @@ index df84669..d12077a 100644
  
      public componentWillUnmount(): void {
 diff --git a/apps/web/src/components/viewmodels/right_panel/RoomSummaryCardViewModel.ts b/apps/web/src/components/viewmodels/right_panel/RoomSummaryCardViewModel.ts
-index 903066f..9d5d6d4 100644
+index 61a9c78..8adcc7c 100644
 --- a/apps/web/src/components/viewmodels/right_panel/RoomSummaryCardViewModel.ts
 +++ b/apps/web/src/components/viewmodels/right_panel/RoomSummaryCardViewModel.ts
 @@ -4,7 +4,7 @@ SPDX-License-Identifier: AGPL-3.0-only OR GPL-3.0-only
  Please see LICENSE files in the repository root for full details.
  */
  
--import { useEffect, useRef, useState } from "react";
-+import { useContext, useEffect, useRef, useState } from "react";
+-import { lazy, useEffect, useRef, useState } from "react";
++import { lazy, useContext, useEffect, useRef, useState } from "react";
  import {
      EventType,
      type HistoryVisibility,
@@ -22780,16 +22794,16 @@ index 903066f..9d5d6d4 100644
  import { RightPanelPhases } from "../../../stores/right-panel/RightPanelStorePhases";
  import PosthogTrackers from "../../../PosthogTrackers";
  import { PollHistoryDialog } from "../../views/dialogs/PollHistoryDialog";
-@@ -171,6 +172,8 @@ export function useRoomSummaryCardViewModel(
+@@ -172,6 +173,8 @@ export function useRoomSummaryCardViewModel(
      onSearchCancel?: () => void,
  ): RoomSummaryCardState {
      const cli = useMatrixClientContext();
 +    // inblock D39 panel: the store comes from the SDK context (the stock one unless a client-view panel hosts the card).
 +    const rightPanelStore = useContext(SDKContext)?.rightPanelStore ?? RightPanelStore.instance;
  
-     const isRoomEncrypted = useIsEncrypted(cli, room) ?? false;
+     const isRoomEncrypted = useIsEncrypted(cli, room);
      const roomContext = useScopedRoomContext("e2eStatus", "timelineRenderingType");
-@@ -194,24 +197,24 @@ export function useRoomSummaryCardViewModel(
+@@ -195,24 +198,24 @@ export function useRoomSummaryCardViewModel(
      const userStatus = useUserStatus(dmMember?.userId);
  
      const onRoomMembersClick = (): void => {
@@ -22820,7 +22834,7 @@ index 903066f..9d5d6d4 100644
  
      const onRoomSettingsClick = (ev: Event): void => {
 diff --git a/apps/web/src/components/views/right_panel/RoomSummaryCardView.tsx b/apps/web/src/components/views/right_panel/RoomSummaryCardView.tsx
-index d53f6ff..259489c 100644
+index fbb9080..22c5ffd 100644
 --- a/apps/web/src/components/views/right_panel/RoomSummaryCardView.tsx
 +++ b/apps/web/src/components/views/right_panel/RoomSummaryCardView.tsx
 @@ -58,14 +58,20 @@ interface IProps {
@@ -22914,7 +22928,7 @@ index d53f6ff..259489c 100644
                  <Separator />
                  <div className="mx_RoomSummaryCard_bottomOptions">
 diff --git a/apps/web/src/components/views/rooms/EditMessageComposer.tsx b/apps/web/src/components/views/rooms/EditMessageComposer.tsx
-index a98654d..20d4971 100644
+index 40a4eb5..27a04d4 100644
 --- a/apps/web/src/components/views/rooms/EditMessageComposer.tsx
 +++ b/apps/web/src/components/views/rooms/EditMessageComposer.tsx
 @@ -52,6 +52,8 @@ export function createEditContent(
@@ -22936,7 +22950,7 @@ index a98654d..20d4971 100644
      if (formattedBody) {
          newContent.format = "org.matrix.custom.html";
 diff --git a/apps/web/src/components/views/rooms/SendMessageComposer.tsx b/apps/web/src/components/views/rooms/SendMessageComposer.tsx
-index 9d67309..b1a1255 100644
+index 1ee3259..fb823db 100644
 --- a/apps/web/src/components/views/rooms/SendMessageComposer.tsx
 +++ b/apps/web/src/components/views/rooms/SendMessageComposer.tsx
 @@ -79,6 +79,8 @@ export function createMessageContent(
@@ -22958,10 +22972,10 @@ index 9d67309..b1a1255 100644
      if (formattedBody) {
          content.format = "org.matrix.custom.html";
 diff --git a/apps/web/src/i18n/strings/en_EN.json b/apps/web/src/i18n/strings/en_EN.json
-index 6378abf..1f8297b 100644
+index 83ba982..5d70432 100644
 --- a/apps/web/src/i18n/strings/en_EN.json
 +++ b/apps/web/src/i18n/strings/en_EN.json
-@@ -1526,6 +1526,10 @@
+@@ -1535,6 +1535,10 @@
          "bridge_state_manager": "This bridge is managed by <user />.",
          "bridge_state_workspace": "Workspace: <networkLink/>",
          "click_for_info": "More info",
@@ -22971,9 +22985,9 @@ index 6378abf..1f8297b 100644
 +        "client_views_failed": "%(name)s did not start.",
          "config_only": "Your account provider must enable this in config.json.",
          "currently_experimental": "Currently experimental.",
-         "document_previews": "Experimental document previews",
+         "element_call_video_rooms": "Element Call video rooms",
 diff --git a/apps/web/src/settings/Settings.tsx b/apps/web/src/settings/Settings.tsx
-index 5b4a316..893ba02 100644
+index 5fa2cc3..f8b2a20 100644
 --- a/apps/web/src/settings/Settings.tsx
 +++ b/apps/web/src/settings/Settings.tsx
 @@ -243,6 +243,8 @@ export interface Settings {
@@ -22985,7 +22999,7 @@ index 5b4a316..893ba02 100644
      "mjolnirRooms": IBaseSetting<string[]>;
      "mjolnirPersonalRoom": IBaseSetting<string | null>;
      "RoomList.backgroundImage": IBaseSetting<string | null>;
-@@ -531,6 +533,20 @@ export const SETTINGS: Settings = {
+@@ -539,6 +541,20 @@ export const SETTINGS: Settings = {
          displayName: _td("settings|disable_historical_profile"),
          default: true,
      },
@@ -23007,13 +23021,14 @@ index 5b4a316..893ba02 100644
          supportedLevels: [SettingLevel.ACCOUNT],
          default: [],
 diff --git a/apps/web/src/settings/SettingsStore.test.ts b/apps/web/src/settings/SettingsStore.test.ts
-index d519e15..1cefb4a 100644
+index 96b656c..da28911 100644
 --- a/apps/web/src/settings/SettingsStore.test.ts
 +++ b/apps/web/src/settings/SettingsStore.test.ts
-@@ -293,4 +293,38 @@ describe("SettingsStore", () => {
-             });
+@@ -341,4 +341,39 @@ describe("SettingsStore", () => {
+             ).toThrow('Setting "module.test.duplicate" is already registered');
          });
      });
++
 +    describe("a refused ACCOUNT write (M10 W23 F2, Element bug, D21: the homeserver is the truth)", () => {
 +        const name = "RoomList.OrderedCustomSections";
 +        const stored = [{ tag: "element.io.section.s1" }];
@@ -23177,7 +23192,7 @@ index b34dd65..9c923ec 100644
              this.handler.watchers?.notifyUpdate(settingName, roomId, this.level, currentValue);
          } finally {
 diff --git a/apps/web/src/stores/LatestRtcNotificationEventStore.test.ts b/apps/web/src/stores/LatestRtcNotificationEventStore.test.ts
-index 2f0d22f..40ed9e9 100644
+index 2f0d22f..95026c9 100644
 --- a/apps/web/src/stores/LatestRtcNotificationEventStore.test.ts
 +++ b/apps/web/src/stores/LatestRtcNotificationEventStore.test.ts
 @@ -8,7 +8,14 @@
@@ -23205,7 +23220,7 @@ index 2f0d22f..40ed9e9 100644
  describe("LatestRtcNotificationEventStore", () => {
      it("should populate map from timeline on start", async () => {
          const cli = stubClient();
-@@ -164,4 +173,177 @@ describe("LatestRtcNotificationEventStore", () => {
+@@ -164,4 +173,178 @@ describe("LatestRtcNotificationEventStore", () => {
              expect(store.getLatestEventId("!my-room1:m.org")).toStrictEqual("event-2");
          });
      });
@@ -23268,6 +23283,7 @@ index 2f0d22f..40ed9e9 100644
 +            callStore.getCall = () => call as unknown as ElementCall;
 +
 +            const store = new LatestRtcNotificationEventStore(callStore);
++            onTestFinished(() => store.destroy());
 +            vi.spyOn(store, "matrixClient", "get").mockReturnValue(cli);
 +            store.start();
 +            callStore.emit(CallStoreEvent.Call, call, roomId);
@@ -23554,10 +23570,10 @@ index bf0fcbc..82c8a29 100644
      return await promise;
  }
 diff --git a/apps/web/src/stores/RoomViewStore.test.ts b/apps/web/src/stores/RoomViewStore.test.ts
-index edad615..7df0522 100644
+index f4aedd3..6ce9b17 100644
 --- a/apps/web/src/stores/RoomViewStore.test.ts
 +++ b/apps/web/src/stores/RoomViewStore.test.ts
-@@ -46,7 +46,8 @@ import { CallStore } from "./CallStore";
+@@ -47,7 +47,8 @@ import { CallStore } from "./CallStore";
  import { MatrixClientPeg } from "../MatrixClientPeg";
  import MediaDeviceHandler, { MediaDeviceKindEnum } from "../MediaDeviceHandler";
  import { storeRoomAliasInCache } from "../RoomAliasCache.ts";
@@ -23567,7 +23583,7 @@ index edad615..7df0522 100644
  import ActiveWidgetStore from "./ActiveWidgetStore";
  import { ModuleApi } from "../modules/Api";
  import { type JoinRoomPayload } from "../dispatcher/payloads/JoinRoomPayload.ts";
-@@ -458,6 +459,39 @@ describe("RoomViewStore", function () {
+@@ -505,6 +506,39 @@ describe("RoomViewStore", function () {
          expect(call.presented).toEqual(true);
      });
  
@@ -23608,7 +23624,7 @@ index edad615..7df0522 100644
          const call = {
              presented: false,
 diff --git a/apps/web/src/stores/RoomViewStore.tsx b/apps/web/src/stores/RoomViewStore.tsx
-index 4008805..dff063b 100644
+index f0f3886..5bca1b4 100644
 --- a/apps/web/src/stores/RoomViewStore.tsx
 +++ b/apps/web/src/stores/RoomViewStore.tsx
 @@ -56,6 +56,7 @@ import { ConnectionState, ElementCall } from "../models/Call";
@@ -23619,7 +23635,7 @@ index 4008805..dff063b 100644
  
  const NUM_JOIN_RETRY = 5;
  
-@@ -369,7 +370,8 @@ export class RoomViewStore extends EventEmitter {
+@@ -372,7 +373,8 @@ export class RoomViewStore extends EventEmitter {
                  // Default behavior: keep the same call state as before if viewing the same room
                  if (payload.room_id === this.state.roomId) viewingCall = this.state.viewingCall;
                  // Always view the call in video rooms
@@ -23859,28 +23875,29 @@ index 5390792..9a7ca0e 100644
          this.setOpen(false);
          clearAllUserStatus(this.client).catch((err) => {
 diff --git a/apps/web/src/viewmodels/room-list/RoomListViewModel.test.ts b/apps/web/src/viewmodels/room-list/RoomListViewModel.test.ts
-index 9230e9c..ad6aec4 100644
+index f152f5a..1efea3f 100644
 --- a/apps/web/src/viewmodels/room-list/RoomListViewModel.test.ts
 +++ b/apps/web/src/viewmodels/room-list/RoomListViewModel.test.ts
 @@ -21,6 +21,7 @@ import {
  
- import RoomListStoreV3, { RoomListStoreV3Event } from "../../stores/room-list-v3/RoomListStoreV3";
+ import { RoomListStoreV3Event } from "../../stores/room-list-v3/RoomListStoreV3";
  import { FilterEnum } from "../../stores/room-list-v3/skip-list/filters";
 +import { SortingAlgorithm } from "../../stores/room-list-v3/skip-list/sorters";
  import { type FilterId } from "@element-hq/web-shared-components";
  import dispatcher from "../../dispatcher/dispatcher";
  import { Action } from "../../dispatcher/actions";
-@@ -320,6 +321,19 @@ describe("RoomListViewModel", () => {
+@@ -344,6 +345,20 @@ describe("RoomListViewModel", () => {
              expect(viewModel.getSnapshot().roomListState.activeRoomIndex).toBe(1);
          });
  
 +        it("should mark a room that is already open when the list is created as active", async () => {
 +            // Element's UI mounted again (after a client view) while the room stays open: no ActiveRoomChanged follows
-+            vi.spyOn(SDKContextClass.instance.roomViewStore, "getRoomId").mockReturnValue("!room2:server");
++            vi.spyOn(sdkContext.roomViewStore, "getRoomId").mockReturnValue("!room2:server");
 +            viewModel = new RoomListViewModel({
 +                client: matrixClient,
-+                spaceStore: SDKContextClass.instance.spaceStore,
-+                roomViewStore: SDKContextClass.instance.roomViewStore,
++                spaceStore: sdkContext.spaceStore,
++                roomViewStore: sdkContext.roomViewStore,
++                roomListStore: sdkContext.roomListStore,
 +            });
 +
 +            await flushPromises();
@@ -23890,14 +23907,14 @@ index 9230e9c..ad6aec4 100644
          it("should return undefined active room index when no room is selected", async () => {
              viewModel = new RoomListViewModel({
                  client: matrixClient,
-@@ -384,6 +398,29 @@ describe("RoomListViewModel", () => {
+@@ -410,6 +425,29 @@ describe("RoomListViewModel", () => {
                  expect(viewModel.getSnapshot().roomListState.activeRoomIndex).toBe(1);
              });
  
 +            it("builds the preview item of a room the user isn't a member of that is already open when the list is created", async () => {
 +                // Stock Element builds it at creation, also while the store is still loading its rooms
 +                // (updateRoomListData returns early then); the layer's active-room marking must not skip it
-+                vi.spyOn(RoomListStoreV3.instance, "isLoadingRooms", "get").mockReturnValue(true);
++                vi.spyOn(sdkContext.roomListStore, "isLoadingRooms", "get").mockReturnValue(true);
 +                vi.mocked(matrixClient.getRoom).mockReturnValue(null);
 +                vi.spyOn(roomViewStore(), "getRoomId").mockReturnValue(previewRoomId);
 +                vi.spyOn(roomViewStore(), "getRoomSummary").mockReturnValue({
@@ -23914,28 +23931,29 @@ index 9230e9c..ad6aec4 100644
 +                const item = viewModel.getRoomItemViewModel(previewRoomId);
 +                expect(item).toBeInstanceOf(PreviewRoomListItemViewModel);
 +                expect(item?.getSnapshot().name).toBe("Knock room");
-+                expect((viewModel as any).previewRoom?.roomId).toBe(previewRoomId);
++                expect((viewModel as unknown as { previewRoom?: Room }).previewRoom?.roomId).toBe(previewRoomId);
 +            });
 +
              it("counts the preview item when scrolling to a room and to unread activity", async () => {
                  stubClient();
                  const leftRoom = mkStubRoom(previewRoomId, "Left room", matrixClient);
-@@ -516,6 +553,52 @@ describe("RoomListViewModel", () => {
+@@ -546,6 +584,53 @@ describe("RoomListViewModel", () => {
              expect(viewModel.getSnapshot().sections[0].roomIds[1]).toBe("!room2:server");
          });
  
 +        it("should drop the sticky room when the sorting algorithm changes, keep it on a plain update", async () => {
 +            const sort = vi
-+                .spyOn(RoomListStoreV3.instance, "activeSortAlgorithm", "get")
++                .spyOn(sdkContext.roomListStore, "activeSortAlgorithm", "get")
 +                .mockReturnValue(SortingAlgorithm.Recency);
 +            viewModel = new RoomListViewModel({
 +                client: matrixClient,
-+                spaceStore: SDKContextClass.instance.spaceStore,
-+                roomViewStore: SDKContextClass.instance.roomViewStore,
++                spaceStore: sdkContext.spaceStore,
++                roomViewStore: sdkContext.roomViewStore,
++                roomListStore: sdkContext.roomListStore,
 +            });
 +
 +            // Select room at index 1
-+            vi.spyOn(SDKContextClass.instance.roomViewStore, "getRoomId").mockReturnValue("!room2:server");
++            vi.spyOn(sdkContext.roomViewStore, "getRoomId").mockReturnValue("!room2:server");
 +            dispatcher.dispatch({
 +                action: Action.ActiveRoomChanged,
 +                newRoomId: "!room2:server",
@@ -23944,29 +23962,29 @@ index 9230e9c..ad6aec4 100644
 +            expect(viewModel.getSnapshot().roomListState.activeRoomIndex).toBe(1);
 +
 +            // Plain update, same algorithm: room2 moves to the front, the sticky room stays at index 1
-+            vi.spyOn(RoomListStoreV3.instance, "getSortedRoomsInActiveSpace").mockReturnValue({
++            vi.spyOn(sdkContext.roomListStore, "getSortedRoomsInActiveSpace").mockReturnValue({
 +                spaceId: "home",
 +                sections: [{ tag: CHATS_TAG, rooms: [room2, room1, room3] }],
 +            });
-+            RoomListStoreV3.instance.emit(RoomListStoreV3Event.ListsUpdate);
++            sdkContext.roomListStore.emit(RoomListStoreV3Event.ListsUpdate);
 +            expect(viewModel.getSnapshot().roomListState.activeRoomIndex).toBe(1);
 +
 +            // Resort (the user picked another sort): room2 is first in the new order and the list shows it so
 +            sort.mockReturnValue(SortingAlgorithm.Alphabetic);
-+            vi.spyOn(RoomListStoreV3.instance, "getSortedRoomsInActiveSpace").mockReturnValue({
++            vi.spyOn(sdkContext.roomListStore, "getSortedRoomsInActiveSpace").mockReturnValue({
 +                spaceId: "home",
 +                sections: [{ tag: CHATS_TAG, rooms: [room2, room3, room1] }],
 +            });
-+            RoomListStoreV3.instance.emit(RoomListStoreV3Event.ListsUpdate);
++            sdkContext.roomListStore.emit(RoomListStoreV3Event.ListsUpdate);
 +            expect(viewModel.getSnapshot().roomListState.activeRoomIndex).toBe(0);
 +            expect(viewModel.getSnapshot().sections[0].roomIds).toEqual([room2, room3, room1].map((r) => r.roomId));
 +
 +            // The next plain update (same algorithm) is sticky again, at the new index
-+            vi.spyOn(RoomListStoreV3.instance, "getSortedRoomsInActiveSpace").mockReturnValue({
++            vi.spyOn(sdkContext.roomListStore, "getSortedRoomsInActiveSpace").mockReturnValue({
 +                spaceId: "home",
 +                sections: [{ tag: CHATS_TAG, rooms: [room3, room2, room1] }],
 +            });
-+            RoomListStoreV3.instance.emit(RoomListStoreV3Event.ListsUpdate);
++            sdkContext.roomListStore.emit(RoomListStoreV3Event.ListsUpdate);
 +            expect(viewModel.getSnapshot().roomListState.activeRoomIndex).toBe(0);
 +        });
 +
@@ -23974,12 +23992,12 @@ index 9230e9c..ad6aec4 100644
              viewModel = new RoomListViewModel({
                  client: matrixClient,
 diff --git a/apps/web/src/viewmodels/room-list/RoomListViewModel.ts b/apps/web/src/viewmodels/room-list/RoomListViewModel.ts
-index fa88233..df11e84 100644
+index 383a9e8..7d116ea 100644
 --- a/apps/web/src/viewmodels/room-list/RoomListViewModel.ts
 +++ b/apps/web/src/viewmodels/room-list/RoomListViewModel.ts
-@@ -29,6 +29,7 @@ import RoomListStoreV3, {
-     type Section,
- } from "../../stores/room-list-v3/RoomListStoreV3";
+@@ -26,6 +26,7 @@ import type SpaceStore from "../../stores/spaces/SpaceStore";
+ import type RoomListStoreV3 from "../../stores/room-list-v3/RoomListStoreV3";
+ import { RoomListStoreV3Event, type RoomsResult, type Section } from "../../stores/room-list-v3/RoomListStoreV3";
  import { FilterEnum } from "../../stores/room-list-v3/skip-list/filters";
 +import { type SortingAlgorithm } from "../../stores/room-list-v3/skip-list/sorters";
  import {
@@ -23998,15 +24016,15 @@ index fa88233..df11e84 100644
      public constructor(props: RoomListViewModelProps) {
          const activeSpace = props.spaceStore.activeSpaceRoom;
  
-@@ -271,6 +278,7 @@ export class RoomListViewModel
+@@ -272,6 +279,7 @@ export class RoomListViewModel
          this.activeFilter = activeFilter;
          this.roomsResult = roomsResult;
          this.sections = sections;
-+        this.lastSortAlgorithm = RoomListStoreV3.instance.activeSortAlgorithm;
++        this.lastSortAlgorithm = props.roomListStore.activeSortAlgorithm;
  
          // Build initial roomsMap from roomsResult
          this.updateRoomsMap(roomsResult);
-@@ -335,8 +343,12 @@ export class RoomListViewModel
+@@ -336,8 +344,12 @@ export class RoomListViewModel
  
          this.disposables.track(() => clearTimeout(this.toastRef));
  
@@ -24021,13 +24039,13 @@ index fa88233..df11e84 100644
      }
  
      private readonly onRoomViewStoreUpdate = (): void => {
-@@ -870,6 +882,15 @@ export class RoomListViewModel
-         this.roomsResult = RoomListStoreV3.instance.getSortedRoomsInActiveSpace(filterKeys);
+@@ -873,6 +885,15 @@ export class RoomListViewModel
+         this.roomsResult = this.props.roomListStore.getSortedRoomsInActiveSpace(filterKeys);
          const newSpaceId = this.roomsResult.spaceId;
  
 +        // A resort is exempt from the sticky room like a room change: the user asked for the new order, so the open
 +        // room moves to its place in it instead of keeping its old index.
-+        const sortAlgorithm = RoomListStoreV3.instance.activeSortAlgorithm;
++        const sortAlgorithm = this.props.roomListStore.activeSortAlgorithm;
 +        const sortChanged =
 +            sortAlgorithm !== undefined &&
 +            this.lastSortAlgorithm !== undefined &&
@@ -24037,7 +24055,7 @@ index fa88233..df11e84 100644
          // Detect space change
          if (oldSpaceId !== newSpaceId) {
              // Clear view models when the space changes
-@@ -896,7 +917,7 @@ export class RoomListViewModel
+@@ -899,7 +920,7 @@ export class RoomListViewModel
          this.updateRoomsMap(this.roomsResult);
  
          // Normal room list update (not a space change)
@@ -24047,10 +24065,10 @@ index fa88233..df11e84 100644
  
      private onListsLoaded = (): void => {
 diff --git a/packages/shared-components/src/i18n/strings/en_EN.json b/packages/shared-components/src/i18n/strings/en_EN.json
-index 7f4161d..76046ff 100644
+index d420d21..5b050bc 100644
 --- a/packages/shared-components/src/i18n/strings/en_EN.json
 +++ b/packages/shared-components/src/i18n/strings/en_EN.json
-@@ -399,7 +399,8 @@
+@@ -421,7 +421,8 @@
          "open_feedback": "Feedback",
          "open_home": "Home",
          "open_security": "Security & Privacy",

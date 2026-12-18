@@ -1,9 +1,9 @@
 diff --git a/apps/web/src/client-views/ViewModelBridge.roomRetention.test.ts b/apps/web/src/client-views/ViewModelBridge.roomRetention.test.ts
 new file mode 100644
-index 0000000..bdb5728
+index 0000000..508b1cf
 --- /dev/null
 +++ b/apps/web/src/client-views/ViewModelBridge.roomRetention.test.ts
-@@ -0,0 +1,870 @@
+@@ -0,0 +1,871 @@
 +/*
 + * Copyright 2026 inblock.io
 + *
@@ -171,7 +171,10 @@ index 0000000..bdb5728
 +    const eventUtils = { canEdit: true, canDownload: true, canCopyMarkdown: true };
 +    const pins = { pinned: false, canPin: true, canUnpin: true, press: undefined as undefined | (() => Promise<void>) };
 +    const roomLists: Array<InstanceType<typeof FakeVm<{ sections: { roomIds: string[] }[] }>>> = [];
-+    const sdkContext: { roomViewStore?: { getRoomId: () => string | null } } = {};
++    const sdkContext: {
++        roomViewStore?: { getRoomId: () => string | null };
++        roomListStore: { on: Mock; off: Mock };
++    } = { roomListStore: { on: vi.fn(), off: vi.fn() } };
 +
 +    return {
 +        sendText: vi.fn(),
@@ -245,7 +248,6 @@ index 0000000..bdb5728
 +}));
 +vi.mock("../stores/room-list-v3/RoomListStoreV3", () => ({
 +    RoomListStoreV3Event: { ListsUpdate: "ListsUpdate" },
-+    default: { instance: { on: vi.fn(), off: vi.fn() } },
 +}));
 +vi.mock("../viewmodels/menus/UserMenuViewModel", () => ({
 +    UserMenuViewModel: class extends h.FakeVm<object> {
@@ -389,7 +391,6 @@ index 0000000..bdb5728
 +    presentableTextForFile: (content: { filename?: string; body?: string }) => content.filename ?? content.body,
 +}));
 +vi.mock("../viewmodels/message-body/UrlPreviewGroupViewModel", () => ({
-+    BUNDLED_LINK_PREVIEWS: "com.beeper.linkpreviews",
 +    UrlPreviewGroupViewModel: class extends h.FakeVm<Record<string, unknown>> {
 +        public hidden = false;
 +        public elements: Array<{ html: string; links: string[] }> = [];
@@ -875,10 +876,10 @@ index 0000000..bdb5728
 +    });
 +});
 diff --git a/apps/web/src/client-views/ViewModelBridge.ts b/apps/web/src/client-views/ViewModelBridge.ts
-index 0ba5cc3..60c7813 100644
+index a1a4a46..3de22b4 100644
 --- a/apps/web/src/client-views/ViewModelBridge.ts
 +++ b/apps/web/src/client-views/ViewModelBridge.ts
-@@ -87,6 +87,16 @@ import { UserMenuViewModel } from "../viewmodels/menus/UserMenuViewModel";
+@@ -84,6 +84,16 @@ import { UserMenuViewModel } from "../viewmodels/menus/UserMenuViewModel";
  import { RoomStatusBarViewModel } from "../viewmodels/room/RoomStatusBar";
  import { MemberAvatarViewModel } from "../components/viewmodels/avatars/MemberAvatarViewModel";
  import { _t } from "../languageHandler";
@@ -895,7 +896,7 @@ index 0ba5cc3..60c7813 100644
  import { CallCard } from "./CallCard";
  import { getClientViews, getMeetUrl, selectClientView } from "./registry";
  import { toViewAudio, toViewE2e, toViewMedia, toViewMessage, toViewRoom, toViewUrlPreviews } from "./mapping";
-@@ -586,6 +596,8 @@ class EventRow {
+@@ -583,6 +593,8 @@ class EventRow {
              }
              return undefined;
          }
@@ -904,7 +905,7 @@ index 0ba5cc3..60c7813 100644
          const edit = parent.replacingEvent();
          if (edit !== this.replyEdit) {
              this.replyEdit?.off(MatrixEventEvent.Decrypted, this.changed);
-@@ -1177,6 +1189,11 @@ export class ViewModelBridge implements ClientViewBridge {
+@@ -1170,6 +1182,11 @@ export class ViewModelBridge implements ClientViewBridge {
      private readonly rows = new Map<string, EventRow>();
      /** The call card (Element's RootCallTileViewModel) of each call notification the kit was handed, by event id. */
      private readonly callCards = new Map<string, CallCard>();
@@ -916,7 +917,7 @@ index 0ba5cc3..60c7813 100644
      /**
       * M12 Z4: the encryption tile view-model (Element's `EncryptionEventViewModel`, built as EventTileFactory builds it)
       * of each `m.room.encryption` event the kit was handed, by event id, with how to stop following it.
-@@ -1285,6 +1302,7 @@ export class ViewModelBridge implements ClientViewBridge {
+@@ -1280,6 +1297,7 @@ export class ViewModelBridge implements ClientViewBridge {
          this.watchLocalVerification();
          this.watchEncryption();
          this.watchPins();
@@ -924,7 +925,7 @@ index 0ba5cc3..60c7813 100644
          // A local chat room changes state (creating, created, error) through client room events.
          const onLocalRoom = (room: Room): void => {
              if (this.localChats.has(room.roomId)) this.syncRooms();
-@@ -1358,6 +1376,63 @@ export class ViewModelBridge implements ClientViewBridge {
+@@ -1353,6 +1371,63 @@ export class ViewModelBridge implements ClientViewBridge {
          this.disposers.push(() => this.client.off(RoomStateEvent.Members, onPowerApplied));
      }
  
@@ -988,7 +989,7 @@ index 0ba5cc3..60c7813 100644
      /** useIsEncrypted re-reads the flag on every m.room.encryption state event. */
      private watchEncryption(): void {
          const onState = (ev: MatrixEvent): void => {
-@@ -1566,6 +1641,7 @@ export class ViewModelBridge implements ClientViewBridge {
+@@ -1561,6 +1636,7 @@ export class ViewModelBridge implements ClientViewBridge {
                      opened = true;
                      if (!s.atLiveEnd) vm.onJumpToLive(() => {});
                  }
@@ -996,7 +997,7 @@ index 0ba5cc3..60c7813 100644
                  this.emit({ kind: "timeline", roomId });
              }),
          );
-@@ -1675,12 +1751,15 @@ export class ViewModelBridge implements ClientViewBridge {
+@@ -1670,12 +1746,15 @@ export class ViewModelBridge implements ClientViewBridge {
          const seenCalls = new Set<string>();
          // Encryption events of this window, same rule as the calls.
          const seenEncryption = new Set<string>();
@@ -1012,7 +1013,7 @@ index 0ba5cc3..60c7813 100644
              if ((eventItem.event as MatrixEvent).getType() === EventType.RTCNotification) {
                  seenCalls.add(id);
                  const call = this.callMessage(eventItem.event as MatrixEvent, roomId);
-@@ -1696,6 +1775,12 @@ export class ViewModelBridge implements ClientViewBridge {
+@@ -1691,6 +1770,12 @@ export class ViewModelBridge implements ClientViewBridge {
                  }
                  continue;
              }
@@ -1025,7 +1026,7 @@ index 0ba5cc3..60c7813 100644
              const row = this.row(eventItem, roomId);
              const tile = row.tile.getSnapshot().snapshot;
              // An event still waiting for its key keeps the SDK type m.room.encrypted (a failed one is m.room.message).
-@@ -1706,6 +1791,11 @@ export class ViewModelBridge implements ClientViewBridge {
+@@ -1701,6 +1786,11 @@ export class ViewModelBridge implements ClientViewBridge {
              // response (real event id, status SENT) and the remote echo kept it for good and hid the own message forever.
              // The event's status is read live.
              if (!isMessage || (eventItem.event as MatrixEvent).status != null) continue;
@@ -1037,7 +1038,7 @@ index 0ba5cc3..60c7813 100644
              const senderAvatarUrl = tile.sender.senderId
                  ? this.senderAvatarUrl(roomId, tile.sender.senderId)
                  : undefined;
-@@ -1732,11 +1822,21 @@ export class ViewModelBridge implements ClientViewBridge {
+@@ -1727,11 +1817,21 @@ export class ViewModelBridge implements ClientViewBridge {
                      permalink: this.permalinkOf(roomId, id),
                  },
              );
@@ -1059,7 +1060,7 @@ index 0ba5cc3..60c7813 100644
          this.pruneCallCards(roomId, seenCalls);
          this.pruneEncryptionCards(roomId, seenEncryption);
          return messages.sort((a, b) => a.ts - b.ts);
-@@ -1776,6 +1876,49 @@ export class ViewModelBridge implements ClientViewBridge {
+@@ -1771,6 +1871,49 @@ export class ViewModelBridge implements ClientViewBridge {
          }
      }
  
@@ -1109,7 +1110,7 @@ index 0ba5cc3..60c7813 100644
      /**
       * The entry of a room's `m.room.encryption` state event: `kind` "other", no body, and `encryption` from Element's
       * `EncryptionEventViewModel` (cached per event id; its async refresh of the state fires a `timeline` event).
-@@ -2958,6 +3101,10 @@ export class ViewModelBridge implements ClientViewBridge {
+@@ -2953,6 +3096,10 @@ export class ViewModelBridge implements ClientViewBridge {
  
      public dispose(): void {
          this.disposed = true;
@@ -1145,10 +1146,10 @@ index 44d4cb4..0c83291 100644
  
  /** The state of an encryption event line (see `ViewMessage.encryption`). */
 diff --git a/apps/web/src/components/viewmodels/right_panel/RoomSummaryCardViewModel.test.ts b/apps/web/src/components/viewmodels/right_panel/RoomSummaryCardViewModel.test.ts
-index d4571f1..15fa55f 100644
+index d5596a7..8b46368 100644
 --- a/apps/web/src/components/viewmodels/right_panel/RoomSummaryCardViewModel.test.ts
 +++ b/apps/web/src/components/viewmodels/right_panel/RoomSummaryCardViewModel.test.ts
-@@ -13,6 +13,7 @@ import { act, renderHook, waitFor } from "test-utils-rtl";
+@@ -14,6 +14,7 @@ import { act, render as renderComponent, renderHook, screen, waitFor } from "tes
  import { mkStubRoom, stubClient, withClientContextRenderOptions } from "test-utils";
  
  import { useRoomSummaryCardViewModel } from "./RoomSummaryCardViewModel";
@@ -1156,7 +1157,7 @@ index d4571f1..15fa55f 100644
  import defaultDispatcher from "../../../dispatcher/dispatcher";
  import { DefaultTagID } from "../../../stores/room-list-v3/skip-list/tag";
  import RightPanelStore from "../../../stores/right-panel/RightPanelStore";
-@@ -87,6 +88,18 @@ describe("useRoomSummaryCardViewModel", () => {
+@@ -92,6 +93,18 @@ describe("useRoomSummaryCardViewModel", () => {
          expect(spy).toHaveBeenCalledWith({ action: "open_room_settings" });
      });
  
@@ -1176,18 +1177,18 @@ index d4571f1..15fa55f 100644
          const spy = vi.spyOn(defaultDispatcher, "dispatch").mockImplementation(() => {});
          const { result } = render();
 diff --git a/apps/web/src/components/viewmodels/right_panel/RoomSummaryCardViewModel.ts b/apps/web/src/components/viewmodels/right_panel/RoomSummaryCardViewModel.ts
-index 9d5d6d4..3afe4c1 100644
+index 8adcc7c..ef84e86 100644
 --- a/apps/web/src/components/viewmodels/right_panel/RoomSummaryCardViewModel.ts
 +++ b/apps/web/src/components/viewmodels/right_panel/RoomSummaryCardViewModel.ts
-@@ -36,6 +36,7 @@ import { PollHistoryDialog } from "../../views/dialogs/PollHistoryDialog";
+@@ -35,6 +35,7 @@ import PosthogTrackers from "../../../PosthogTrackers";
+ import { PollHistoryDialog } from "../../views/dialogs/PollHistoryDialog";
  import Modal from "../../../Modal";
- import ExportDialog from "../../views/dialogs/ExportDialog";
  import { ShareDialog } from "../../views/dialogs/ShareDialog";
 +import { RoomSettingsTab } from "../../views/dialogs/RoomSettingsDialog-tab";
  import { type RoomPermalinkCreator } from "../../../utils/permalinks/Permalinks";
  import { ReportRoomDialog } from "../../views/dialogs/ReportRoomDialog";
  import { Key } from "../../../Keyboard";
-@@ -103,6 +104,8 @@ export interface RoomSummaryCardState {
+@@ -104,6 +105,8 @@ export interface RoomSummaryCardState {
      onRoomExtensionsClick: () => void;
      onRoomPinsClick: () => void;
      onRoomSettingsClick: (ev: Event) => void;
@@ -1196,7 +1197,7 @@ index 9d5d6d4..3afe4c1 100644
      onLeaveRoomClick: () => void;
      onShareRoomClick: () => void;
      onRoomExportClick: () => Promise<void>;
-@@ -222,6 +225,14 @@ export function useRoomSummaryCardViewModel(
+@@ -223,6 +226,14 @@ export function useRoomSummaryCardViewModel(
          PosthogTrackers.trackInteraction("WebRightPanelRoomInfoSettingsButton", ev);
      };
  
@@ -1211,7 +1212,7 @@ index 9d5d6d4..3afe4c1 100644
      const onShareRoomClick = (): void => {
          Modal.createDialog(ShareDialog, {
              target: room,
-@@ -291,6 +302,7 @@ export function useRoomSummaryCardViewModel(
+@@ -296,6 +307,7 @@ export function useRoomSummaryCardViewModel(
          onRoomExtensionsClick,
          onRoomPinsClick,
          onRoomSettingsClick,
@@ -1220,7 +1221,7 @@ index 9d5d6d4..3afe4c1 100644
          onShareRoomClick,
          onRoomExportClick,
 diff --git a/apps/web/src/components/views/right_panel/RoomSummaryCardView.test.tsx b/apps/web/src/components/views/right_panel/RoomSummaryCardView.test.tsx
-index 7769f13..5c5ecb7 100644
+index 478ef70..a81ee44 100644
 --- a/apps/web/src/components/views/right_panel/RoomSummaryCardView.test.tsx
 +++ b/apps/web/src/components/views/right_panel/RoomSummaryCardView.test.tsx
 @@ -17,6 +17,8 @@ import { LinkedTextContext } from "@element-hq/web-shared-components";
@@ -1240,7 +1241,7 @@ index 7769f13..5c5ecb7 100644
      };
  
      beforeEach(() => {
-@@ -235,6 +238,40 @@ describe("<RoomSummaryCard />", () => {
+@@ -248,6 +251,40 @@ describe("<RoomSummaryCard />", () => {
          expect(vmDefaultValues.onRoomSettingsClick).toHaveBeenCalled();
      });
  
@@ -1282,7 +1283,7 @@ index 7769f13..5c5ecb7 100644
          const { getByText } = getComponent();
  
 diff --git a/apps/web/src/components/views/right_panel/RoomSummaryCardView.tsx b/apps/web/src/components/views/right_panel/RoomSummaryCardView.tsx
-index 259489c..089c5fa 100644
+index 22c5ffd..45ab3d0 100644
 --- a/apps/web/src/components/views/right_panel/RoomSummaryCardView.tsx
 +++ b/apps/web/src/components/views/right_panel/RoomSummaryCardView.tsx
 @@ -24,6 +24,7 @@ import FavouriteIcon from "@vector-im/compound-design-tokens/assets/web/icons/fa
@@ -1314,10 +1315,10 @@ index 259489c..089c5fa 100644
                  <div className="mx_RoomSummaryCard_bottomOptions">
                      <MenuItem
 diff --git a/apps/web/src/i18n/strings/en_EN.json b/apps/web/src/i18n/strings/en_EN.json
-index 1f8297b..d3c088d 100644
+index 5d70432..441a377 100644
 --- a/apps/web/src/i18n/strings/en_EN.json
 +++ b/apps/web/src/i18n/strings/en_EN.json
-@@ -2178,6 +2178,8 @@
+@@ -2182,6 +2182,8 @@
      "room_retention": {
          "admin_only": "Only room admins can change this.",
          "custom": "Custom (%(duration)s)",

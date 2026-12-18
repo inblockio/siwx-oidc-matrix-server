@@ -2,7 +2,7 @@
 
 A Synapse module that lists self-flagged agent accounts in the room state
 `io.element.functional_members` (MSC4171, key `service_members`), so that a client that
-honours it (Element Call with our patch 0200) does not ring an agent in a direct chat.
+honours it (Element Call v0.30.0+, which merged element-call#4326 natively; previously carried as patch 0200 on v0.28.2) does not ring an agent in a direct chat.
 Code: `synapse-modules/inblock_agent_marker`. Tests: `synapse-modules/inblock_agent_marker_tests`.
 
 The module is **inert until a server lists it** in `modules:`. The image carries the code;

@@ -50,7 +50,8 @@ The Synapse and Element Web images built here are **not stock**: see
   its [Matrix integration guide](https://github.com/inblockio/siwx-oidc/blob/main/docs/matrix-integration.md).
 - **Clients must implement the Matrix OAuth 2.0 authentication API.** Clients that only
   know password login cannot sign in.
-- **Element Web is built from source** at `v1.12.35` with 15 vendored patches and a runtime
+- **Element Web is built from source** at `v1.12.38` with 17 vendored patches (plus 2 for
+  its embedded Element Call build) and a runtime
   overlay (configuration, theme, branding, a service-worker boot shim).
 - **Element X is used unmodified**, as distributed through the app stores. This repository
   does not patch it.
@@ -147,7 +148,7 @@ as real-time media.
 | `matrix_synapse` | `ghcr.io/inblockio/siwx-oidc-matrix-server/synapse`, built from `dockerfiles/Dockerfile` (Synapse + 1 patch) | Matrix homeserver; authentication delegated to siwx-oidc |
 | `siwx-oidc` | `ghcr.io/inblockio/siwx-oidc` | OIDC provider (passkey, wallet and agent-key sign-in); takes the place of MAS as Synapse's auth service |
 | `redis` | `redis:8.10.2` | Session and token store for siwx-oidc |
-| `element-web` | `ghcr.io/inblockio/siwx-oidc-matrix-server/element-web`, built from source by `dockerfiles/Dockerfile.element` (Element Web + 11 patches, and the Element Call embedded build + 3 patches) | Web client |
+| `element-web` | `ghcr.io/inblockio/siwx-oidc-matrix-server/element-web`, built from source by `dockerfiles/Dockerfile.element` (Element Web + 17 patches, and the Element Call embedded build + 2 patches) | Web client |
 | `livekit` | `ghcr.io/inblockio/siwx-oidc-matrix-server/livekit-server`, built from upstream v1.13.11 by `dockerfiles/Dockerfile.livekit` (+ relay-policy patch) | MatrixRTC SFU for Element Call; embedded TURN is off by default |
 | `lk-jwt-service` | `ghcr.io/inblockio/siwx-oidc-matrix-server/lk-jwt-service`, built by `dockerfiles/Dockerfile.lk-jwt` (upstream v0.9.0, no patch) | Issues LiveKit access tokens to Matrix users, only to members of the room (MSC4502 check) |
 
@@ -169,11 +170,11 @@ deployment is known to run a different version.
 |---|---|---|---|
 | Synapse | `v1.167.1` (`matrixdotorg/synapse:v1.167.1@sha256:7349ce7195d8…`, index digest) | `dockerfiles/Dockerfile` (`FROM`) | **Patched**: 1 source patch, plus config written by `entrypoints/matrix_server.sh`. Built by CI as `ghcr.io/inblockio/siwx-oidc-matrix-server/synapse` |
 | Synapse image the stack runs | default `…/synapse:sha-70b897e@sha256:986294c6147b…` (CI build of main at 70b897e, v1.162.0) | `docker-compose.yml` (`SYNAPSE_IMAGE_REF`); `real-stack/Dockerfile.synapse` (`ARG SYNAPSE_IMAGE`, same default, for the local real stack) | Built here |
-| Element Web | `v1.12.35` (git tag of element-hq/element-web; the build fails unless it resolves to commit `7001d81efc9f…`) | `dockerfiles/Dockerfile.element` (`ARG ELEMENT_WEB_TAG`, `ARG ELEMENT_WEB_COMMIT`) | **Built from source and patched**: 15 source patches, plus a runtime overlay |
+| Element Web | `v1.12.38` (git tag of element-hq/element-web; the build fails unless it resolves to commit `61a61fea4fe4…`) | `dockerfiles/Dockerfile.element` (`ARG ELEMENT_WEB_TAG`, `ARG ELEMENT_WEB_COMMIT`) | **Built from source and patched**: 17 source patches, plus a runtime overlay |
 | Element Web image the stack runs | default `…/element-web:sha-33a0c95@sha256:1761832069bd…` (CI build of main at 33a0c95) | `docker-compose.yml` (`ELEMENT_IMAGE_REF`) | Built here |
-| Element Call | `v0.28.2` (git tag of element-hq/element-call; the build fails unless it resolves to commit `b4dd44bd78c1…`), built from source for the embedded widget; Element Web `v1.12.35` itself installs `0.28.2` (`@element-hq/element-call-embedded`), the same release | `dockerfiles/Dockerfile.element` (stage `element-call`: `ARG ELEMENT_CALL_TAG`, `ARG ELEMENT_CALL_COMMIT`; `ARG ELEMENT_CALL_STOCK_VERSION` in `deps` is the installed package it replaces) | **Built from source and patched**: 3 source patches (`0180-bt-audio-output`, `0190-media-key-recovery`, `0200-functional-members-ringing`), whose `dist/` replaces the installed package's in the Element Web bundle (`element_call.use_exclusively` in `config/element-config.json`). The build fails when Element Web's tag installs another Element Call than `ELEMENT_CALL_STOCK_VERSION`, so a bump rebases the stage. Since `v1.12.31` the bundle also carries `@element-hq/element-call-component` (`0.28.1` from npm, pinned by the lockfile) for the labs flag `feature_element_call_react`, which `config/element-config.json` does not set |
-| matrix-js-sdk | `45.1.0` | Not pinned here: same, via the Element Web tag | Stock, bundled |
-| Element Web build toolchain | `node:24.20.0-bullseye@sha256:25f3016fcdae…`; pnpm `12.11.2` (upstream `devEngines`, via corepack); `pnpm install --frozen-lockfile` | `dockerfiles/Dockerfile.element` (builder `FROM`, `corepack enable` step) | Stock |
+| Element Call | `v0.30.2` (git tag of element-hq/element-call; the build fails unless it resolves to commit `5e2d40a049bd…`), built from source for the embedded widget; Element Web `v1.12.38` itself installs `0.30.2` (`@element-hq/element-call-embedded`), the same release | `dockerfiles/Dockerfile.element` (stage `element-call`: `ARG ELEMENT_CALL_TAG`, `ARG ELEMENT_CALL_COMMIT`; `ARG ELEMENT_CALL_STOCK_VERSION` in `deps` is the installed package it replaces) | **Built from source and patched**: 2 source patches (`0180-bt-audio-output`, `0190-media-key-recovery`), whose `dist/` replaces the installed package's in the Element Web bundle (`element_call.use_exclusively` in `config/element-config.json`). The build fails when Element Web's tag installs another Element Call than `ELEMENT_CALL_STOCK_VERSION`, so a bump rebases the stage. Since `v1.12.31` the bundle also carries `@element-hq/element-call-component` (`0.30.2` from npm, pinned by the lockfile) for the labs flag `feature_element_call_react`, which `config/element-config.json` does not set |
+| matrix-js-sdk | `45.4.0` | Not pinned here: same, via the Element Web tag | Stock, bundled |
+| Element Web build toolchain | `node:24.20.0-bullseye@sha256:25f3016fcdae…`; pnpm `12.25.1` (upstream `devEngines`, via corepack); `pnpm install --frozen-lockfile` | `dockerfiles/Dockerfile.element` (builder `FROM`, `corepack enable` step) | Stock |
 | Element Web serving base | `nginx/nginx-unprivileged:1.31.9-alpine-slim@sha256:75e85a09b0f2…` | `dockerfiles/Dockerfile.element` (runtime `FROM`) | Stock, with our `config/element-nginx.conf` and security headers |
 | siwx-oidc | default `ghcr.io/inblockio/siwx-oidc:sha-40efae9@sha256:54739f4813bf…` (CI build of siwx-oidc main at 40efae9) | `docker-compose.yml` (`SIWX_OIDC_IMAGE_REF`) | First-party, built in [inblockio/siwx-oidc](https://github.com/inblockio/siwx-oidc) |
 | Redis | `8.10.2` (`redis:8.10.2@sha256:d5ac52db24d4…`) | `docker-compose.yml` (`REDIS_IMAGE_REF`) | Stock, run with `--appendonly yes` and a password ([docs/redis-password.md](docs/redis-password.md)) |
@@ -242,9 +243,9 @@ that refuses to run without the patch, MatrixRTC experimental features (MSC4108,
 MSC4143, MSC3266, MSC4222), delayed-event and message rate limits, retention off by
 default, server notices, and `serve_server_wellknown: false`.
 
-**Element Web: 17 patches, and 3 for the Element Call build it serves**, applied in this
+**Element Web: 17 patches, and 2 for the Element Call build it serves**, applied in this
 order by `dockerfiles/Dockerfile.element` with `git apply`; the order of 1-11 is
-load-bearing, and 13 to 17 are applied after 12. Registry (all twenty entries):
+load-bearing, and 13 to 17 are applied after 12. Registry (all nineteen entries):
 [`patches/element-web/README.md`](patches/element-web/README.md).
 
 1. [`force-first-device-recovery.patch`](patches/element-web/force-first-device-recovery.patch):
@@ -324,7 +325,7 @@ load-bearing, and 13 to 17 are applied after 12. Registry (all twenty entries):
     aqua-meet address): without it the setting is not shown and nothing changes. FEATURE, local,
     not proposed upstream.
 18. [`0180-bt-audio-output.patch`](patches/element-call/0180-bt-audio-output.patch):
-    a patch to **Element Call v0.28.2**, not to Element Web. The image builds Element
+    a patch to **Element Call v0.30.2**, not to Element Web. The image builds Element
     Call's embedded widget from source with it (stage `element-call`) and serves that
     build instead of the npm package Element Web installs. Calls stay audible with
     Bluetooth headsets: a Windows hands-free output rule, a guard that holds the call's
@@ -332,7 +333,7 @@ load-bearing, and 13 to 17 are applied after 12. Registry (all twenty entries):
     reporting. Element Call is AGPL-3.0-only OR LicenseRef-Element-Commercial; this file
     is the source offer for the modification. UPSTREAM DEFECT, deliberately not filed.
 19. [`0190-media-key-recovery.patch`](patches/element-call/0190-media-key-recovery.patch):
-    a second patch to **Element Call v0.28.2**, applied in the same `element-call` stage
+    a second patch to **Element Call v0.30.2**, applied in the same `element-call` stage
     after 18. A call recovers when a media E2EE key is lost: the widget client's call-key
     to-device sends are retried and sent again, and a watchdog re-sends our own call
     membership with a fresh `created_ts` when a remote stays undecryptable without a key.
@@ -341,16 +342,6 @@ load-bearing, and 13 to 17 are applied after 12. Registry (all twenty entries):
     source offer for the modification. UPSTREAM DEFECT
     ([element-hq/element-call#4127](https://github.com/element-hq/element-call/issues/4127),
     open); carried until upstream ships a fix.
-20. [`0200-functional-members-ringing.patch`](patches/element-call/0200-functional-members-ringing.patch):
-    a third patch to **Element Call v0.28.2**, applied in the same `element-call` stage
-    after 19. A call skips the room's functional members (bots and other service accounts,
-    the `io.element.functional_members` state event) when it picks whom to ring, and counts
-    a room with two people and a bot as a DM; a bot in the call is always shown with a name
-    tag. Without it a call into a DM with a bot can ring the bot, and the ring of the person
-    never stops. The patch is inert in a room that carries no such event. Port of
-    [element-hq/element-call#4326](https://github.com/element-hq/element-call/pull/4326)
-    (open). Element Call is AGPL-3.0-only OR LicenseRef-Element-Commercial; this file is the
-    source offer for the modification. UPSTREAM DEFECT; carried until upstream ships it.
 
 **lk-jwt-service: no patch.** Registry:
 [`patches/lk-jwt/README.md`](patches/lk-jwt/README.md). Built by

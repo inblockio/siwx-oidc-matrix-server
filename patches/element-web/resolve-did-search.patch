@@ -1,5 +1,5 @@
 diff --git a/apps/web/src/components/views/dialogs/InviteDialog.tsx b/apps/web/src/components/views/dialogs/InviteDialog.tsx
-index 6ea4366..079d52a 100644
+index 3ec5298..9ca69ed 100644
 --- a/apps/web/src/components/views/dialogs/InviteDialog.tsx
 +++ b/apps/web/src/components/views/dialogs/InviteDialog.tsx
 @@ -18,6 +18,9 @@ import { DialPadIcon, UserProfileSolidIcon } from "@vector-im/compound-design-to
@@ -12,7 +12,7 @@ index 6ea4366..079d52a 100644
  import { makeRoomPermalink, makeUserPermalink } from "../../../utils/permalinks/Permalinks";
  import DMRoomMap from "../../../utils/DMRoomMap";
  import { getDefaultIdentityServerUrl, setToDefaultIdentityServer } from "../../../utils/IdentityServerUtils";
-@@ -536,16 +539,32 @@ export default class InviteDialog extends React.PureComponent<Props, IInviteDial
+@@ -535,16 +538,32 @@ export default class InviteDialog extends React.PureComponent<Props, IInviteDial
  
                      // While we're here, try and autocomplete a search result for the mxid itself
                      // if there's no matches (and the input looks like a mxid).
@@ -48,7 +48,7 @@ index 6ea4366..079d52a 100644
                                      display_name: profile["displayname"],
                                      avatar_url: profile["avatar_url"],
                                  });
-@@ -559,7 +578,12 @@ export default class InviteDialog extends React.PureComponent<Props, IInviteDial
+@@ -558,7 +577,12 @@ export default class InviteDialog extends React.PureComponent<Props, IInviteDial
                      this.setState({
                          serverResultsMixin: r.results.map((u) => ({
                              userId: u.user_id,
@@ -107,7 +107,7 @@ index 0000000..1d65dcd
 +    });
 +});
 diff --git a/apps/web/src/components/views/dialogs/invite/DMRoomTile.tsx b/apps/web/src/components/views/dialogs/invite/DMRoomTile.tsx
-index 84d4b01..ce74685 100644
+index 82b7fd9..0437c1a 100644
 --- a/apps/web/src/components/views/dialogs/invite/DMRoomTile.tsx
 +++ b/apps/web/src/components/views/dialogs/invite/DMRoomTile.tsx
 @@ -13,6 +13,7 @@ import type { ButtonEvent } from "../../elements/AccessibleButton.tsx";
@@ -122,8 +122,8 @@ index 84d4b01..ce74685 100644
  
          const userIdentifier = this.props.member.userId;
  
--        const caption = (this.props.member as ThreepidMember).isEmail
-+        let caption = (this.props.member as ThreepidMember).isEmail
+-        const caption = this.props.member.isEmail
++        let caption = this.props.member.isEmail
              ? _t("invite|email_caption")
              : userIdentifier || this.props.member.userId;
 +        // A DID search result says how far its DID binding was checked. The
@@ -136,10 +136,10 @@ index 84d4b01..ce74685 100644
          return (
              <RichItem
 diff --git a/apps/web/src/components/views/dialogs/spotlight/SpotlightDialog.tsx b/apps/web/src/components/views/dialogs/spotlight/SpotlightDialog.tsx
-index f1d027e..a49b776 100644
+index a5afd7b..06fe15a 100644
 --- a/apps/web/src/components/views/dialogs/spotlight/SpotlightDialog.tsx
 +++ b/apps/web/src/components/views/dialogs/spotlight/SpotlightDialog.tsx
-@@ -55,6 +55,8 @@ import { type ViewRoomPayload } from "../../../../dispatcher/payloads/ViewRoomPa
+@@ -58,6 +58,8 @@ import { type ViewRoomPayload } from "../../../../dispatcher/payloads/ViewRoomPa
  import { useDebouncedCallback } from "../../../../hooks/spotlight/useDebouncedCallback";
  import { useRecentSearches } from "../../../../hooks/spotlight/useRecentSearches";
  import { useProfileInfo } from "../../../../hooks/useProfileInfo";
@@ -148,7 +148,7 @@ index f1d027e..a49b776 100644
  import { usePublicRoomDirectory } from "../../../../hooks/usePublicRoomDirectory";
  import { useSpaceResults } from "../../../../hooks/useSpaceResults";
  import { useUserDirectory } from "../../../../hooks/useUserDirectory";
-@@ -179,6 +181,8 @@ interface IMemberResult extends IBaseResult {
+@@ -181,6 +183,8 @@ interface IMemberResult extends IBaseResult {
       * If the result is from a filtered server API then we set true here to avoid locally culling it in our own filters
       */
      alreadyFiltered: boolean;
@@ -157,7 +157,7 @@ index f1d027e..a49b776 100644
  }
  
  interface IResult extends IBaseResult {
-@@ -380,7 +384,13 @@ const SpotlightDialog: React.FC<IProps> = ({ initialText = "", initialFilter = n
+@@ -381,7 +385,13 @@ const SpotlightDialog: React.FC<IProps> = ({ initialText = "", initialFilter = n
          searchParams,
      );
      useDebouncedCallback(filter === Filter.People, searchPeople, searchParams);
@@ -170,9 +170,9 @@ index f1d027e..a49b776 100644
 +    // pick a filter first would hide the only result there is.
 +    useDebouncedCallback(filter === Filter.People || looksLikeDid(trimmedQuery), searchProfileInfo, searchParams);
  
-     const possibleResults = useMemo<Result[]>(() => {
-         const visibleRooms = findVisibleRooms(cli, msc3946ProcessDynamicPredecessor);
-@@ -417,6 +427,10 @@ const SpotlightDialog: React.FC<IProps> = ({ initialText = "", initialFilter = n
+     // Public rooms are only shown under their own filters. Leaving them out otherwise means that a search still
+     // running when its filter is removed does not change the results when it finishes, as that would move the
+@@ -424,6 +434,10 @@ const SpotlightDialog: React.FC<IProps> = ({ initialText = "", initialFilter = n
          addUserResults(userDirectorySearchResults, true);
          if (profile) {
              addUserResults([new DirectoryMember(profile)], true);
@@ -183,7 +183,7 @@ index f1d027e..a49b776 100644
          }
  
          return [
-@@ -449,12 +463,18 @@ const SpotlightDialog: React.FC<IProps> = ({ initialText = "", initialFilter = n
+@@ -456,12 +470,18 @@ const SpotlightDialog: React.FC<IProps> = ({ initialText = "", initialFilter = n
              const lcQuery = trimmedQuery.toLowerCase();
              const normalizedQuery = normalize(trimmedQuery);
  
@@ -203,7 +203,7 @@ index f1d027e..a49b776 100644
                          if (
                              !entry.room.normalizedName?.includes(normalizedQuery) &&
                              !entry.room.getCanonicalAlias()?.toLowerCase().includes(lcQuery) &&
-@@ -512,7 +532,7 @@ const SpotlightDialog: React.FC<IProps> = ({ initialText = "", initialFilter = n
+@@ -519,7 +539,7 @@ const SpotlightDialog: React.FC<IProps> = ({ initialText = "", initialFilter = n
          }
  
          return results;
@@ -212,7 +212,7 @@ index f1d027e..a49b776 100644
  
      const numResults = sum(Object.values(results).map((it) => it.length));
      useWebSearchMetrics(numResults, query.length, true);
-@@ -708,6 +728,12 @@ const SpotlightDialog: React.FC<IProps> = ({ initialText = "", initialFilter = n
+@@ -723,6 +743,12 @@ const SpotlightDialog: React.FC<IProps> = ({ initialText = "", initialFilter = n
                              className="mx_SpotlightDialog_result_details"
                          >
                              {result.member.userId}
@@ -225,7 +225,7 @@ index f1d027e..a49b776 100644
                          </div>
                      </Option>
                  );
-@@ -816,8 +842,18 @@ const SpotlightDialog: React.FC<IProps> = ({ initialText = "", initialFilter = n
+@@ -831,8 +857,18 @@ const SpotlightDialog: React.FC<IProps> = ({ initialText = "", initialFilter = n
              );
          }
  
@@ -245,7 +245,7 @@ index f1d027e..a49b776 100644
              suggestionsSection = (
                  <div
                      className="mx_SpotlightDialog_section mx_SpotlightDialog_results"
-@@ -825,7 +861,7 @@ const SpotlightDialog: React.FC<IProps> = ({ initialText = "", initialFilter = n
+@@ -840,7 +876,7 @@ const SpotlightDialog: React.FC<IProps> = ({ initialText = "", initialFilter = n
                      aria-labelledby="mx_SpotlightDialog_section_suggestions"
                  >
                      <h4 id="mx_SpotlightDialog_section_suggestions">{_t("common|suggestions")}</h4>
@@ -254,7 +254,7 @@ index f1d027e..a49b776 100644
                  </div>
              );
          }
-@@ -1047,7 +1083,7 @@ const SpotlightDialog: React.FC<IProps> = ({ initialText = "", initialFilter = n
+@@ -1062,7 +1098,7 @@ const SpotlightDialog: React.FC<IProps> = ({ initialText = "", initialFilter = n
          let noResultsSection: JSX.Element | undefined;
          const hasResults =
              !!results[Section.People].length ||
@@ -293,7 +293,7 @@ index 22a15bb..8550365 100644
  export interface AttestedDid {
      /** The DID exactly as published. Never normalised: `did:key` case is key material. */
 diff --git a/apps/web/src/hooks/useProfileInfo.test.ts b/apps/web/src/hooks/useProfileInfo.test.ts
-index e0740c0..9fcecba 100644
+index aa27544..ba45c03 100644
 --- a/apps/web/src/hooks/useProfileInfo.test.ts
 +++ b/apps/web/src/hooks/useProfileInfo.test.ts
 @@ -8,13 +8,19 @@ Please see LICENSE files in the repository root for full details.
@@ -421,10 +421,10 @@ index d0cfd4a..995982c 100644
                  return true;
              } catch (e) {
 diff --git a/apps/web/src/i18n/strings/en_EN.json b/apps/web/src/i18n/strings/en_EN.json
-index 6f77aec..0d56b20 100644
+index 6f3355d..80e3606 100644
 --- a/apps/web/src/i18n/strings/en_EN.json
 +++ b/apps/web/src/i18n/strings/en_EN.json
-@@ -3865,6 +3865,9 @@
+@@ -3901,6 +3901,9 @@
          "demote_self_confirm_title": "Demote yourself?",
          "did_label": "DID",
          "did_label_unsigned": "DID (unsigned)",
@@ -2459,33 +2459,42 @@ index 0000000..a7c5e16
 +        : _t("user_info|did_search_unverified_unchecked");
 +}
 diff --git a/apps/web/src/components/views/dialogs/spotlight/SpotlightDialog.test.tsx b/apps/web/src/components/views/dialogs/spotlight/SpotlightDialog.test.tsx
-index e784e5c..a5b52fb 100644
+index 8d2f839..bdb4df2 100644
 --- a/apps/web/src/components/views/dialogs/spotlight/SpotlightDialog.test.tsx
 +++ b/apps/web/src/components/views/dialogs/spotlight/SpotlightDialog.test.tsx
-@@ -37,6 +37,7 @@ import SdkConfig from "../../../../SdkConfig";
- import { Action } from "../../../../dispatcher/actions";
- import { MetaSpace } from "../../../../stores/spaces";
+@@ -9,7 +9,7 @@ Please see LICENSE files in the repository root for full details.
+ // @vitest-environment happy-dom
+ 
+ import React from "react";
+-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
++import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+ import {
+     ConnectionError,
+     type IProtocol,
+@@ -39,6 +39,8 @@ import { MetaSpace } from "../../../../stores/spaces";
  import { SDKContextClass } from "../../../../contexts/SDKContextClass";
+ import { shouldShowComponent } from "../../../../customisations/helpers/UIComponents";
+ import { UIComponent } from "../../../../settings/UIFeature";
++import { RoomNotificationStateStore } from "../../../../stores/notifications/RoomNotificationStateStore";
 +import { resolveDid } from "../../../../utils/didLocalpart";
  
  vi.useFakeTimers({ shouldAdvanceTime: true });
  
-@@ -55,6 +56,14 @@ vi.mock("../../../../dispatcher/dispatcher", () => ({
+@@ -62,6 +64,13 @@ vi.mock("../../../../dispatcher/dispatcher", () => ({
      },
  }));
  
 +// DID search: the lookup itself is covered in utils/didLocalpart.test.ts. Here
 +// it is stubbed so these tests pin only how Spotlight SHOWS a hit.
-+vi.mock("../../../../utils/didLocalpart", async () => ({
-+    // @ts-ignore
-+    ...(await vi.importActual("../../../../utils/didLocalpart")),
++vi.mock("../../../../utils/didLocalpart", async (importOriginal) => ({
++    ...(await importOriginal<typeof import("../../../../utils/didLocalpart")>()),
 +    resolveDid: vi.fn(),
 +}));
 +
  interface IUserChunkMember {
      user_id: string;
      display_name?: string;
-@@ -507,6 +516,87 @@ describe("Spotlight Dialog", () => {
+@@ -553,6 +562,91 @@ describe("Spotlight Dialog", () => {
          });
      });
  
@@ -2500,6 +2509,10 @@ index e784e5c..a5b52fb 100644
 +                    ? { displayname: "Dora Did", avatar_url: undefined }
 +                    : Promise.reject(new Error("M_NOT_FOUND")),
 +            );
++        });
++
++        afterEach(() => {
++            RoomNotificationStateStore.instance.clearRoomStates();
 +        });
 +
 +        async function renderAndSettle(props: { initialFilter?: Filter }): Promise<Element> {

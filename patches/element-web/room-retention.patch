@@ -256,7 +256,7 @@ index 0000000..24c1dd8
 +    });
 +});
 diff --git a/apps/web/src/RoomNotifs.ts b/apps/web/src/RoomNotifs.ts
-index 3dc0708..ada4bf5 100644
+index 4cdd7a8..af2cd8e 100644
 --- a/apps/web/src/RoomNotifs.ts
 +++ b/apps/web/src/RoomNotifs.ts
 @@ -19,10 +19,16 @@ import { KnownMembership } from "matrix-js-sdk/src/types";
@@ -320,7 +320,7 @@ index 3dc0708..ada4bf5 100644
      };
  
      let notificationCount = !!threadId
-@@ -318,6 +351,9 @@ export function determineUnreadState(
+@@ -317,6 +350,9 @@ export function determineUnreadState(
              hasUnread = doesRoomOrThreadHaveUnreadMessages(thread);
          }
          // If the thread does not exist, assume it contains no unreads
@@ -458,7 +458,7 @@ index 0000000..0a3cbf4
 +    });
 +});
 diff --git a/apps/web/src/TextForEvent.tsx b/apps/web/src/TextForEvent.tsx
-index 63896bb..cc6b369 100644
+index d798fd3..6488707 100644
 --- a/apps/web/src/TextForEvent.tsx
 +++ b/apps/web/src/TextForEvent.tsx
 @@ -38,6 +38,7 @@ import AccessibleButton from "./components/views/elements/AccessibleButton";
@@ -469,7 +469,7 @@ index 63896bb..cc6b369 100644
  import PosthogTrackers from "./PosthogTrackers.ts";
  import { ElementCallEventType } from "./call-types.ts";
  import Spoiler from "./components/views/elements/Spoiler.tsx";
-@@ -930,6 +931,17 @@ const handlers: IHandlers = {
+@@ -932,6 +933,17 @@ const handlers: IHandlers = {
      [M_POLL_END.altName]: textForPollEndEvent,
  };
  
@@ -487,7 +487,7 @@ index 63896bb..cc6b369 100644
  const stateHandlers: IHandlers = {
      [EventType.RoomCanonicalAlias]: textForCanonicalAliasEvent,
      [EventType.RoomName]: textForRoomNameEvent,
-@@ -943,6 +955,7 @@ const stateHandlers: IHandlers = {
+@@ -945,6 +957,7 @@ const stateHandlers: IHandlers = {
      [EventType.RoomTombstone]: textForTombstoneEvent,
      [EventType.RoomJoinRules]: textForJoinRulesEvent,
      [EventType.RoomGuestAccess]: textForGuestAccessEvent,
@@ -943,10 +943,10 @@ index 6bb828e..006e8f8 100644
          }
 diff --git a/apps/web/src/components/structures/RoomSearchView.roomRetention.test.tsx b/apps/web/src/components/structures/RoomSearchView.roomRetention.test.tsx
 new file mode 100644
-index 0000000..a8d282a
+index 0000000..7b75d01
 --- /dev/null
 +++ b/apps/web/src/components/structures/RoomSearchView.roomRetention.test.tsx
-@@ -0,0 +1,128 @@
+@@ -0,0 +1,127 @@
 +/*
 +Copyright 2026 inblock.io
 +
@@ -969,11 +969,10 @@ index 0000000..a8d282a
 +    type ISearchResults,
 +} from "matrix-js-sdk/src/matrix";
 +
-+import { clientAndSDKContextRenderOptions, mkEvent, stubClient } from "test-utils";
++import { clientAndSDKContextRenderOptions, mkEvent, stubClient, TestSDKContext } from "test-utils";
 +import { RoomSearchView } from "./RoomSearchView";
 +import { MatrixClientPeg } from "../../MatrixClientPeg";
 +import { SearchScope } from "../../Searching";
-+import { SDKContextClass } from "../../contexts/SDKContextClass";
 +import SdkConfig from "../../SdkConfig";
 +import { ROOM_RETENTION_CONFIG_KEY, ROOM_RETENTION_EVENT_TYPE } from "../../utils/RoomRetention";
 +import type * as Searching from "../../Searching";
@@ -991,7 +990,7 @@ index 0000000..a8d282a
 +describe("<RoomSearchView/> and room retention", () => {
 +    const eventMapper = (obj: Partial<IEvent>) => new MatrixEvent(obj);
 +    let client: MatrixClient;
-+    let sdkContext: SDKContextClass;
++    let sdkContext: TestSDKContext;
 +    let room: Room;
 +
 +    const hit = (id: string, body: string, ageMs: number): SearchResult =>
@@ -1028,7 +1027,7 @@ index 0000000..a8d282a
 +    beforeEach(async () => {
 +        stubClient();
 +        client = MatrixClientPeg.safeGet();
-+        sdkContext = new SDKContextClass();
++        sdkContext = new TestSDKContext();
 +        client.supportsThreads = vi.fn().mockReturnValue(true);
 +        room = new Room("!room:server", client, client.getSafeUserId());
 +        vi.mocked(client.getRoom).mockReturnValue(room);
@@ -1099,10 +1098,10 @@ index 7637560..7b8bb0b 100644
                  ret.push(
 diff --git a/apps/web/src/components/structures/TimelinePanel.roomRetention.test.tsx b/apps/web/src/components/structures/TimelinePanel.roomRetention.test.tsx
 new file mode 100644
-index 0000000..16b937d
+index 0000000..81a7636
 --- /dev/null
 +++ b/apps/web/src/components/structures/TimelinePanel.roomRetention.test.tsx
-@@ -0,0 +1,157 @@
+@@ -0,0 +1,156 @@
 +/*
 +Copyright 2026 inblock.io
 +
@@ -1125,14 +1124,13 @@ index 0000000..16b937d
 +    RoomEvent,
 +} from "matrix-js-sdk/src/matrix";
 +import React from "react";
-+import { clientAndSDKContextRenderOptions, flushPromises, mkEvent, stubClient } from "test-utils";
++import { clientAndSDKContextRenderOptions, flushPromises, mkEvent, stubClient, TestSDKContext } from "test-utils";
 +import { createMessageEventContent } from "test-utils/events";
 +
 +import TimelinePanel from "./TimelinePanel";
 +import SdkConfig from "../../SdkConfig";
 +import SettingsStore from "../../settings/SettingsStore";
 +import { SettingLevel } from "../../settings/SettingLevel";
-+import { SDKContextClass } from "../../contexts/SDKContextClass";
 +import { ROOM_RETENTION_CONFIG_KEY, ROOM_RETENTION_EVENT_TYPE } from "../../utils/RoomRetention";
 +
 +// ScrollPanel calls this, but happy-dom doesn't provide it
@@ -1146,7 +1144,7 @@ index 0000000..16b937d
 +
 +describe("TimelinePanel read receipts with room retention", () => {
 +    let client: Mocked<MatrixClient>;
-+    let sdkContext: SDKContextClass;
++    let sdkContext: TestSDKContext;
 +    let room: Room;
 +    let timelineSet: EventTimelineSet;
 +    let timelinePanel: TimelinePanel | null = null;
@@ -1199,7 +1197,7 @@ index 0000000..16b937d
 +
 +    beforeEach(() => {
 +        client = vi.mocked(stubClient());
-+        sdkContext = new SDKContextClass();
++        sdkContext = new TestSDKContext();
 +        room = new Room(roomId, client, client.getSafeUserId(), {
 +            pendingEventOrdering: PendingEventOrdering.Detached,
 +        });
@@ -1261,7 +1259,7 @@ index 0000000..16b937d
 +    });
 +});
 diff --git a/apps/web/src/components/structures/TimelinePanel.tsx b/apps/web/src/components/structures/TimelinePanel.tsx
-index 12c0412..38b5e79 100644
+index d27836e..aebc226 100644
 --- a/apps/web/src/components/structures/TimelinePanel.tsx
 +++ b/apps/web/src/components/structures/TimelinePanel.tsx
 @@ -45,6 +45,7 @@ import Modal from "../../Modal";
@@ -1409,7 +1407,7 @@ index 0000000..fb8e7c9
 +    });
 +});
 diff --git a/apps/web/src/components/views/elements/ReplyChain.tsx b/apps/web/src/components/views/elements/ReplyChain.tsx
-index a558e2e..430baff 100644
+index 2ed2202..07470f5 100644
 --- a/apps/web/src/components/views/elements/ReplyChain.tsx
 +++ b/apps/web/src/components/views/elements/ReplyChain.tsx
 @@ -29,6 +29,7 @@ import { useMatrixClientContext } from "../../../contexts/MatrixClientContext";
@@ -1951,7 +1949,7 @@ index 0000000..fa4a2eb
 +    });
 +});
 diff --git a/apps/web/src/components/views/settings/tabs/room/SecurityRoomSettingsTab.tsx b/apps/web/src/components/views/settings/tabs/room/SecurityRoomSettingsTab.tsx
-index 0c6f6a0..ab4e45c 100644
+index 431b1aa..e0e5860 100644
 --- a/apps/web/src/components/views/settings/tabs/room/SecurityRoomSettingsTab.tsx
 +++ b/apps/web/src/components/views/settings/tabs/room/SecurityRoomSettingsTab.tsx
 @@ -40,6 +40,7 @@ import MatrixClientContext from "../../../../../contexts/MatrixClientContext";
@@ -1962,7 +1960,7 @@ index 0c6f6a0..ab4e45c 100644
  import { shouldForceDisableEncryption } from "../../../../../utils/crypto/shouldForceDisableEncryption";
  import { Caption } from "../../../typography/Caption";
  import { MEGOLM_ENCRYPTION_ALGORITHM } from "../../../../../utils/crypto";
-@@ -111,6 +112,7 @@ export default class SecurityRoomSettingsTab extends React.Component<IProps, ISt
+@@ -106,6 +107,7 @@ export default class SecurityRoomSettingsTab extends React.Component<IProps, ISt
              EventType.RoomGuestAccess,
              EventType.RoomHistoryVisibility,
              EventType.RoomEncryption,
@@ -1970,7 +1968,7 @@ index 0c6f6a0..ab4e45c 100644
          ];
          if (refreshWhenTypes.includes(e.getType() as EventType)) this.forceUpdate();
      };
-@@ -584,6 +586,7 @@ export default class SecurityRoomSettingsTab extends React.Component<IProps, ISt
+@@ -570,6 +572,7 @@ export default class SecurityRoomSettingsTab extends React.Component<IProps, ISt
                          </SettingsFieldset>
                          {this.renderJoinRule()}
                          {historySection}
@@ -2062,10 +2060,10 @@ index 0000000..3d9e2b6
 +    });
 +});
 diff --git a/apps/web/src/events/EventTileFactory.tsx b/apps/web/src/events/EventTileFactory.tsx
-index 78a4f62..1ef1f99 100644
+index e2ee26a..3c323ff 100644
 --- a/apps/web/src/events/EventTileFactory.tsx
 +++ b/apps/web/src/events/EventTileFactory.tsx
-@@ -245,6 +245,7 @@ const STATE_EVENT_TILE_TYPES = new Map<string, Factory>([
+@@ -244,6 +244,7 @@ const STATE_EVENT_TILE_TYPES = new Map<string, Factory>([
      [EventType.RoomTombstone, TextualEventFactory],
      [EventType.RoomJoinRules, TextualEventFactory],
      [EventType.RoomGuestAccess, TextualEventFactory],
@@ -2176,7 +2174,7 @@ index 0000000..14c4132
 +    });
 +});
 diff --git a/apps/web/src/hooks/usePinnedEvents.ts b/apps/web/src/hooks/usePinnedEvents.ts
-index 1d86b7c..a547e8e 100644
+index 61447c8..95d6dd8 100644
 --- a/apps/web/src/hooks/usePinnedEvents.ts
 +++ b/apps/web/src/hooks/usePinnedEvents.ts
 @@ -27,6 +27,7 @@ import { useAsyncMemo } from "./useAsyncMemo";
@@ -2187,23 +2185,23 @@ index 1d86b7c..a547e8e 100644
  
  /**
   * Get the pinned event IDs from a room.
-@@ -216,7 +217,10 @@ export function useFetchedPinnedEvents(room: Room, pinnedEventIds: string[]): Ar
-         [cli, room, pinnedEventIds],
+@@ -240,7 +241,10 @@ export function useFetchedPinnedEvents(room: Room, pinnedEventIds: string[]): Ar
          [],
      );
--    const events = useMemo(() => filterBoolean(fetchedEvents), [fetchedEvents]);
-+    const events = useMemo(
-+        () => filterBoolean(fetchedEvents).filter((event) => !isEventExpired(event)),
-+        [fetchedEvents],
-+    );
+     const events = useMemo(
+-        () => filterBoolean(fetchedEvents).map((event) => redactedEvents.get(event.getId()!) ?? event),
++        () =>
++            filterBoolean(fetchedEvents)
++                .map((event) => redactedEvents.get(event.getId()!) ?? event)
++                .filter((event) => !isEventExpired(event)),
+         [fetchedEvents, redactedEvents],
+     );
  
-     // Replacing an event notifies whatever is rendering it, which is what refreshes the banner and
-     // the pinned messages card, so it has to happen after the render rather than during it.
 diff --git a/apps/web/src/i18n/strings/en_EN.json b/apps/web/src/i18n/strings/en_EN.json
-index 3ef1841..6378abf 100644
+index f4b4474..83ba982 100644
 --- a/apps/web/src/i18n/strings/en_EN.json
 +++ b/apps/web/src/i18n/strings/en_EN.json
-@@ -2171,6 +2171,14 @@
+@@ -2175,6 +2175,14 @@
          },
          "show_less": "Show less"
      },
@@ -2344,10 +2342,10 @@ index 64a0e1f..e89bb69 100644
  
 diff --git a/apps/web/src/stores/message-preview/MessagePreviewStore.roomRetention.test.ts b/apps/web/src/stores/message-preview/MessagePreviewStore.roomRetention.test.ts
 new file mode 100644
-index 0000000..f05ed59
+index 0000000..61c8923
 --- /dev/null
 +++ b/apps/web/src/stores/message-preview/MessagePreviewStore.roomRetention.test.ts
-@@ -0,0 +1,154 @@
+@@ -0,0 +1,155 @@
 +/*
 +Copyright 2026 inblock.io
 +
@@ -2425,6 +2423,7 @@ index 0000000..f05ed59
 +    });
 +
 +    afterEach(() => {
++        store.destroy();
 +        SdkConfig.reset();
 +        vi.useRealTimers();
 +        vi.restoreAllMocks();
@@ -2503,18 +2502,18 @@ index 0000000..f05ed59
 +    });
 +});
 diff --git a/apps/web/src/stores/message-preview/MessagePreviewStore.ts b/apps/web/src/stores/message-preview/MessagePreviewStore.ts
-index fd12a09..8a2b1f4 100644
+index feccc92..4c935e4 100644
 --- a/apps/web/src/stores/message-preview/MessagePreviewStore.ts
 +++ b/apps/web/src/stores/message-preview/MessagePreviewStore.ts
-@@ -30,6 +30,7 @@ import { ReactionEventPreview } from "./previews/ReactionEventPreview";
- import { UPDATE_EVENT } from "../AsyncStore";
- import { type Preview } from "./previews";
+@@ -33,6 +33,7 @@ import { type Preview } from "./previews";
  import shouldHideEvent from "../../shouldHideEvent";
+ import { RTCNotificationEventPreview } from "./previews/RTCNotificationEventPreview";
+ import { CallStore, CallStoreEvent } from "../CallStore";
 +import { getRoomMaxLifetime, nextExpiryDelay } from "../../utils/RoomRetention";
  
  // Emitted event for when a room's preview has changed. First argument will the room for which
  // the change happened.
-@@ -38,6 +39,10 @@ const ROOM_PREVIEW_CHANGED = "room_preview_changed";
+@@ -41,6 +42,10 @@ const ROOM_PREVIEW_CHANGED = "room_preview_changed";
  // The maximum number of events we're willing to look back on to get a preview.
  const MAX_EVENTS_BACKWARDS = 50;
  
@@ -2525,7 +2524,7 @@ index fd12a09..8a2b1f4 100644
  // type merging ftw
  type TAG_ANY = "im.vector.any";
  const TAG_ANY: TAG_ANY = "im.vector.any";
-@@ -96,6 +101,9 @@ export class MessagePreviewStore extends AsyncStoreWithClient<EmptyObject> {
+@@ -99,6 +104,9 @@ export class MessagePreviewStore extends AsyncStoreWithClient<EmptyObject> {
      // null indicates the preview is empty / irrelevant
      private previews = new Map<string, Map<TagID | TAG_ANY, MessagePreview | null>>();
  
@@ -2535,7 +2534,7 @@ index fd12a09..8a2b1f4 100644
      // Previewers keyed by event type
      private readonly previewers: Record<string, { isState: boolean; previewer: Preview }>;
  
-@@ -148,6 +156,29 @@ export class MessagePreviewStore extends AsyncStoreWithClient<EmptyObject> {
+@@ -152,6 +160,29 @@ export class MessagePreviewStore extends AsyncStoreWithClient<EmptyObject> {
          return previewDef?.previewer.getTextFor(event, undefined, true) ?? "";
      }
  
@@ -2565,7 +2564,7 @@ index fd12a09..8a2b1f4 100644
      private async generatePreview(room: Room, tagId?: TagID): Promise<void> {
          const events = [...room.getLiveTimeline().getEvents(), ...room.getPendingEvents()];
  
-@@ -204,6 +235,8 @@ export class MessagePreviewStore extends AsyncStoreWithClient<EmptyObject> {
+@@ -208,6 +239,8 @@ export class MessagePreviewStore extends AsyncStoreWithClient<EmptyObject> {
                  }
              }
  
@@ -2574,7 +2573,7 @@ index fd12a09..8a2b1f4 100644
              if (changed) {
                  // We've muted the underlying Map, so just emit that we've changed.
                  this.previews.set(room.roomId, map);
-@@ -214,6 +247,7 @@ export class MessagePreviewStore extends AsyncStoreWithClient<EmptyObject> {
+@@ -218,6 +251,7 @@ export class MessagePreviewStore extends AsyncStoreWithClient<EmptyObject> {
          }
  
          // At this point, we didn't generate a preview so clear it
@@ -2582,15 +2581,15 @@ index fd12a09..8a2b1f4 100644
          this.previews.set(room.roomId, new Map<TagID | TAG_ANY, MessagePreview | null>());
          this.emit(UPDATE_EVENT, this);
          this.emit(MessagePreviewStore.getPreviewChangedEventName(room), room);
-@@ -245,6 +279,8 @@ export class MessagePreviewStore extends AsyncStoreWithClient<EmptyObject> {
-     protected async onNotReady(): Promise<void> {
-         if (!this.matrixClient) return;
+@@ -253,6 +287,8 @@ export class MessagePreviewStore extends AsyncStoreWithClient<EmptyObject> {
          this.matrixClient.off(RoomEvent.LocalEchoUpdated, this.onLocalEchoUpdated);
+         this.matrixClient.off(RoomEvent.Redaction, this.onRedaction);
+         CallStore.instance.off(CallStoreEvent.Call, this.onCallChanged);
 +        for (const timer of this.expiryTimers.values()) clearTimeout(timer);
 +        this.expiryTimers.clear();
      }
  
-     protected onLocalEchoUpdated = async (ev: MatrixEvent, room: Room): Promise<void> => {
+     /**
 diff --git a/apps/web/src/stores/notifications/RoomNotificationState.roomRetention.test.ts b/apps/web/src/stores/notifications/RoomNotificationState.roomRetention.test.ts
 new file mode 100644
 index 0000000..60f4298
@@ -3425,7 +3424,7 @@ index 0000000..4de85e4
 +    });
 +});
 diff --git a/apps/web/src/utils/createMatrixClient.ts b/apps/web/src/utils/createMatrixClient.ts
-index c5bb567..a746bf6 100644
+index 651f907..eb2ea5f 100644
 --- a/apps/web/src/utils/createMatrixClient.ts
 +++ b/apps/web/src/utils/createMatrixClient.ts
 @@ -27,6 +27,7 @@ import IdentityAuthClient from "../IdentityAuthClient";
@@ -3436,10 +3435,10 @@ index c5bb567..a746bf6 100644
  
  const localStorage = window.localStorage;
  
-@@ -144,7 +145,8 @@ export function createClientWithCreds(creds: IMatrixClientCreds, oauthClientId?:
-         // can toggle on without reloading and also be accessed immediately after login.
+@@ -145,7 +146,8 @@ export function createClientWithCreds(creds: IMatrixClientCreds, oauthClientId?:
          cryptoCallbacks: { ...crossSigningCallbacks },
-         enableEncryptedStateEvents: SettingsStore.getValue("feature_msc4362_encrypted_state_events"),
+         // MSC4362; we removed support for this feature due to lack of progress
+         enableEncryptedStateEvents: false,
 -        unstableMSC1763Retention: SettingsStore.getValue("feature_retention"),
 +        // Room retention (io.inblock.room_retention) does its own hiding; the SDK's retention would double up
 +        unstableMSC1763Retention: isRetentionEnabled() ? false : SettingsStore.getValue("feature_retention"),
@@ -3567,7 +3566,7 @@ index 0000000..bae78b3
 +    });
 +});
 diff --git a/apps/web/src/viewmodels/room/timeline/event-tile/ThreadSummaryViewModel.ts b/apps/web/src/viewmodels/room/timeline/event-tile/ThreadSummaryViewModel.ts
-index 6f523df..d6c728f 100644
+index f70f6f4..f753224 100644
 --- a/apps/web/src/viewmodels/room/timeline/event-tile/ThreadSummaryViewModel.ts
 +++ b/apps/web/src/viewmodels/room/timeline/event-tile/ThreadSummaryViewModel.ts
 @@ -41,6 +41,7 @@ import { notificationLevelToIndicator } from "../../../../utils/notifications";
