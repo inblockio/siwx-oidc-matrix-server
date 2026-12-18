@@ -27,7 +27,7 @@ The rules are the same as `patches/element-web/README.md`, and for the same reas
 
    ```bash
    # Fetch the two files at the new tag and dry-run every patch against them.
-   TAG=v1.165.0
+   TAG=v1.167.1
    d=$(mktemp -d); mkdir -p "$d/synapse/config" "$d/synapse/handlers"
    for f in config/experimental handlers/profile; do
      curl -sSf "https://raw.githubusercontent.com/element-hq/synapse/$TAG/synapse/$f.py" \
@@ -369,6 +369,29 @@ bundle deliberately does not write (see the entrypoint comment on the applicatio
 registration), so it is not adopted here. The experimental server announcement rooms
 (`synapse/config/server_announcements.py`) default to an empty list and are unset here.
 
+**Bump to v1.167.1 (2026-12-18).** Reason: urgent security release (2026-12-17) fixing 5
+critical federation vulnerabilities (`GHSA-8rmq-64fp-85fp`, `GHSA-gww6-985p-v6q7`,
+`GHSA-x5rg-w87j-96q7`, `GHSA-85qm-j8xp-c5c8`, `GHSA-5932-7xvf-gh5q`), moderate legacy SSO
+XSS (`GHSA-g6m5-2jr6-xcjx`), and `serde_json` `RUSTSEC-2026-0650`. Also carries `v1.166.0`
+(Postgres 18 planner-stats delta `95/03`, sync/device-list fixes) and `v1.167.0` (built-in
+MSC4195 LiveKit endpoints when no appservice proxies them; `matrix_rtc.advertise_msc4195_stable`
+defaults to `false`). **The patch applies cleanly unchanged under `--fuzz=0`**, offsets only
+(`config/experimental.py` hunk 2 at +55 lines; the three `handlers/profile.py` hunks at +54
+lines). Upstream PR #19980 is still open at head `d4758f2d2` (checked 2026-12-18), so the
+retirement condition is not met. Evidence: Python is 3.13.18 (unchanged from 1.165.0); the
+Dockerfile build (`dockerfiles/Dockerfile`) applies the patch under `--fuzz=0` and imports
+`inblock_directory` and `inblock_agent_marker` cleanly against
+`matrixdotorg/synapse:v1.167.1@sha256:7349ce7195d8…`; on an upstream `v1.167.1` checkout
+carrying the patch, this entry's seven tests pass (failing with 3 failures on stock `v1.167.1`)
+and with upstream's profile/experimental/MAS suites (`tests.rest.client.test_profile`,
+`tests.handlers.test_profile`, `tests.storage.test_profile`, `tests.config.test_experimental`,
+`tests.rest.synapse.mas`) run 252 tests with 0 failures (153 successes, 99 skips);
+`synapse-modules/run-tests.sh` (`inblock_directory` + `inblock_agent_marker`) passes 112/112
+tests on SQLite. What 1.166/1.167 changes for this bundle: nothing in
+`entrypoints/matrix_server.sh` (we keep `type: livekit` + `livekit_service_url`, and
+`lk-jwt-service` stays on `v0.9.0` with `url: null` for MSC4502 only, so
+`matrix_rtc.advertise_msc4195_stable` stays at its `false` default).
+
 **Rollback (1.161.0 to 1.159.0).** Schema-compatible: `SCHEMA_VERSION` 94 and
 `SCHEMA_COMPAT_VERSION` 84 at both tags. But 1.161 queues three background updates
 that 1.159 has no handler for (`device_lists_changes_in_room_unconverted_idx`,
@@ -407,6 +430,15 @@ background updates altogether (the server keeps serving; checked in 1.164.1's
 `background_updates.py`, where an unknown update name is a `KeyError`). Check before rolling back
 that `SELECT update_name FROM background_updates WHERE update_name='users_lower_name';` returns no
 row; do not assume it has finished, it runs in the background after the first 1.165 start.
+
+**Rollback (1.167.1 to 1.165.0).** Schema-compatible without a background-update wait:
+`SCHEMA_VERSION` moves 95 -> 96 (readers of `state_groups_state` treat a NULL `event_id` as a
+tombstone; nothing writes such rows yet) and `SCHEMA_COMPAT_VERSION` stays 84, so 1.165.0 starts
+cleanly on a database 1.167.1 has touched. No new background updates are queued. The only new
+SQL delta is `delta/95/03_device_lists_changes_in_room_stats.sql.postgres`, which updates
+Postgres query-planner column statistics only (`SET STATISTICS 1000` on `room_id`,
+`n_distinct = -0.05` on `stream_id` in `device_lists_changes_in_room`) and leaves table schemas
+and data unchanged.
 
 **Retirement condition.** #19980 (or a successor implementing issue #18525) merges
 and ships in a Synapse release we have adopted, with the guard still exempting

@@ -66,15 +66,31 @@
 # background update users_lower_name, which 1.164.1 has no handler for, so it must
 # have finished before a rollback. See patches/synapse/README.md "Rollback".
 #
+# Bumped to v1.167.1 (2026-12-18; released 2026-12-17). Security release fixing
+# 5 critical federation vulnerabilities (GHSA-8rmq-64fp-85fp, GHSA-gww6-985p-v6q7,
+# GHSA-x5rg-w87j-96q7, GHSA-85qm-j8xp-c5c8, GHSA-5932-7xvf-gh5q), moderate
+# legacy SSO XSS (GHSA-g6m5-2jr6-xcjx), and serde_json RUSTSEC-2026-0650. Also
+# carries v1.166.0 (Postgres 18 planner-stats delta 95/03, sync/device-list
+# fixes) and v1.167.0 (built-in MSC4195 LiveKit endpoints when no appservice
+# proxies them; matrix_rtc.advertise_msc4195_stable defaults to false and this
+# bundle keeps type=livekit + livekit_service_url, so entrypoints/matrix_server.sh
+# is unchanged). The MSC4133 patch applies cleanly unchanged under --fuzz=0
+# (offsets only: +55 lines in config/experimental.py hunk 2, +54 lines in
+# handlers/profile.py). Rollback to v1.165.0 is schema-compatible: SCHEMA_VERSION
+# 95 -> 96 (reader support for NULL state_groups_state tombstones; nothing writes
+# them yet), SCHEMA_COMPAT_VERSION stays 84, no new background updates, and the
+# only new SQL delta (delta/95/03_device_lists_changes_in_room_stats.sql.postgres)
+# updates Postgres planner statistics only. See patches/synapse/README.md.
+#
 # Pinned by tag AND by the multi-arch index digest: the tag says which release,
 # the digest fixes the bytes (a re-pushed tag cannot change what we build on),
 # and it also fixes the Debian release the apt step below resolves against. A
 # bump changes both; resolve the digest with
 #   skopeo inspect --raw docker://docker.io/matrixdotorg/synapse:vX.Y.Z | sha256sum
 # and run the bump procedure in patches/synapse/README.md first.
-FROM matrixdotorg/synapse:v1.165.0@sha256:673b4223c81a7634fd07d832b939a58f97081cfdaae7cdd2d1664cdcf7611b62
+FROM matrixdotorg/synapse:v1.167.1@sha256:7349ce7195d8154b9aa1ba683cbae695d94b8eae172819bd3b372b94f2eb0550
 # The release of the FROM line above; change both together.
-LABEL org.opencontainers.image.base.version="v1.165.0"
+LABEL org.opencontainers.image.base.version="v1.167.1"
 # yq, pinned by version and SHA-256 (was `.../releases/latest/download/...`,
 # which re-resolved to whatever was newest on every rebuild). Bump deliberately:
 # the version, the binary's checksum and the LICENSE's (below) change together.
