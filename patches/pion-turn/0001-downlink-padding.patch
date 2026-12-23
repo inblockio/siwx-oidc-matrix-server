@@ -1,9 +1,9 @@
 diff --git a/downlink_padding.go b/downlink_padding.go
 new file mode 100644
-index 0000000..5c7da45
+index 0000000..fbd2489
 --- /dev/null
 +++ b/downlink_padding.go
-@@ -0,0 +1,28 @@
+@@ -0,0 +1,26 @@
 +// SPDX-FileCopyrightText: 2026 inblock.io
 +//
 +// Licensed under the Apache License, Version 2.0 (the "License");
@@ -20,48 +20,457 @@ index 0000000..5c7da45
 +
 +package turn
 +
++import "net"
++
++// DownlinkPadTargetHandler resolves the fixed-size downlink padding target
++// (in bytes) for a newly authenticated TURN allocation (see
++// internal/allocation/downlink_padding.go). A return value <= 0 disables
++// padding for that allocation (upstream ChannelData / Data indication
++// behaviour). It is invoked during Allocate after MESSAGE-INTEGRITY
++// authentication succeeds, with the authenticated STUN USERNAME, the userID
++// returned by AuthHandler, the REALM, and the client's transport address.
++type DownlinkPadTargetHandler func(username, userID, realm string, srcAddr net.Addr) int32
+diff --git a/downlink_padding_test.go b/downlink_padding_test.go
+new file mode 100644
+index 0000000..5a8dc59
+--- /dev/null
++++ b/downlink_padding_test.go
+@@ -0,0 +1,304 @@
++// SPDX-FileCopyrightText: 2026 inblock.io
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//     http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++//go:build !js
++
++package turn
++
 +import (
-+	"github.com/pion/turn/v5/internal/allocation"
++	"bytes"
++	"encoding/binary"
++	"net"
++	"sync"
++	"testing"
++	"time"
++
++	"github.com/pion/logging"
++	"github.com/pion/stun/v3"
++	"github.com/pion/turn/v5/internal/proto"
 +)
 +
-+// SetDownlinkPadTarget enables fixed-size downlink padding for the embedded
-+// TURN server (see internal/allocation/downlink_padding.go): every media
-+// packet relayed to a client is sent as a STUN Data indication padded to
-+// bytes. bytes <= 0 disables it (upstream behaviour). Must be called before
-+// NewServer; a change after the server has started has no effect.
-+func SetDownlinkPadTarget(bytes int32) {
-+	allocation.SetDownlinkPadTarget(bytes)
++type wireRecordingPacketConn struct {
++	net.PacketConn
++
++	mu           sync.Mutex
++	frames       [][]byte
++	channelBound chan struct{}
++	boundOnce    sync.Once
++}
++
++func newWireRecordingPacketConn(inner net.PacketConn) *wireRecordingPacketConn {
++	return &wireRecordingPacketConn{
++		PacketConn:   inner,
++		channelBound: make(chan struct{}),
++	}
++}
++
++func (c *wireRecordingPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
++	n, addr, err := c.PacketConn.ReadFrom(p)
++	if err == nil && n > 0 {
++		frame := append([]byte(nil), p[:n]...)
++		c.mu.Lock()
++		c.frames = append(c.frames, frame)
++		c.mu.Unlock()
++
++		if stun.IsMessage(frame) {
++			msg := &stun.Message{Raw: frame}
++			if msg.Decode() == nil && msg.Type == stun.NewType(stun.MethodChannelBind, stun.ClassSuccessResponse) {
++				c.boundOnce.Do(func() { close(c.channelBound) })
++			}
++		}
++	}
++	return n, addr, err
++}
++
++func (c *wireRecordingPacketConn) snapshotFrames() [][]byte {
++	c.mu.Lock()
++	defer c.mu.Unlock()
++	out := make([][]byte, len(c.frames))
++	copy(out, c.frames)
++	return out
++}
++
++func TestServerPerAllocationDownlinkPaddingOverTCP(t *testing.T) {
++	ln, err := net.Listen("tcp4", "127.0.0.1:0")
++	if err != nil {
++		t.Fatalf("listen tcp: %v", err)
++	}
++	turnAddr := ln.Addr().String()
++
++	const realm = "inblock.test"
++	credKeys := map[string][]byte{
++		"uae-user": GenerateAuthKey("uae-user", realm, "uae-pass"),
++		"eu-user":  GenerateAuthKey("eu-user", realm, "eu-pass"),
++	}
++	userIDs := map[string]string{
++		"uae-user": "PA_uae",
++		"eu-user":  "PA_eu",
++	}
++
++	var handlerMu sync.Mutex
++	seenUsers := map[string]string{}
++
++	srv, err := NewServer(ServerConfig{
++		Realm:         realm,
++		LoggerFactory: logging.NewDefaultLoggerFactory(),
++		AuthHandler: func(ra *RequestAttributes) (string, []byte, bool) {
++			key, ok := credKeys[ra.Username]
++			if !ok {
++				return "", nil, false
++			}
++			return userIDs[ra.Username], key, true
++		},
++		DownlinkPadTargetHandler: func(username, userID, gotRealm string, srcAddr net.Addr) int32 {
++			handlerMu.Lock()
++			seenUsers[username] = userID + "|" + gotRealm
++			handlerMu.Unlock()
++			if srcAddr == nil {
++				t.Errorf("DownlinkPadTargetHandler got nil srcAddr")
++			}
++			if username == "uae-user" {
++				return 1300
++			}
++			return 0
++		},
++		ListenerConfigs: []ListenerConfig{
++			{
++				Listener: ln,
++				RelayAddressGenerator: &RelayAddressGeneratorStatic{
++					RelayAddress: net.ParseIP("127.0.0.1"),
++					Address:      "127.0.0.1",
++				},
++			},
++		},
++	})
++	if err != nil {
++		t.Fatalf("NewServer: %v", err)
++	}
++	t.Cleanup(func() { _ = srv.Close() })
++
++	peer, err := net.ListenPacket("udp4", "127.0.0.1:0")
++	if err != nil {
++		t.Fatalf("listen peer udp: %v", err)
++	}
++	t.Cleanup(func() { _ = peer.Close() })
++
++	connectClient := func(username, password string) (net.PacketConn, *wireRecordingPacketConn) {
++		t.Helper()
++		tcpConn, err := net.Dial("tcp4", turnAddr)
++		if err != nil {
++			t.Fatalf("dial %s: %v", username, err)
++		}
++		t.Cleanup(func() { _ = tcpConn.Close() })
++
++		rec := newWireRecordingPacketConn(NewSTUNConn(tcpConn))
++		client, err := NewClient(&ClientConfig{
++			STUNServerAddr: turnAddr,
++			TURNServerAddr: turnAddr,
++			Conn:           rec,
++			Username:       username,
++			Password:       password,
++			Realm:          realm,
++			LoggerFactory:  logging.NewDefaultLoggerFactory(),
++		})
++		if err != nil {
++			t.Fatalf("NewClient %s: %v", username, err)
++		}
++		t.Cleanup(client.Close)
++		if err := client.Listen(); err != nil {
++			t.Fatalf("Listen %s: %v", username, err)
++		}
++		relay, err := client.Allocate()
++		if err != nil {
++			t.Fatalf("Allocate %s: %v", username, err)
++		}
++		t.Cleanup(func() { _ = relay.Close() })
++		return relay, rec
++	}
++
++	// Both clients connect over TCP from 127.0.0.1 (identical proxy IP, like
++	// caddy-l4 without PROXY protocol); padding must distinguish strictly by
++	// authenticated username.
++	uaeRelay, uaeWire := connectClient("uae-user", "uae-pass")
++	euRelay, euWire := connectClient("eu-user", "eu-pass")
++
++	// Trigger permission + channel bind on both allocations concurrently.
++	if _, err := uaeRelay.WriteTo([]byte("hi-uae"), peer.LocalAddr()); err != nil {
++		t.Fatalf("uae uplink: %v", err)
++	}
++	if _, err := euRelay.WriteTo([]byte("hi-eu"), peer.LocalAddr()); err != nil {
++		t.Fatalf("eu uplink: %v", err)
++	}
++
++	// Drain the two uplink datagrams at the peer and wait for both ChannelBinds.
++	drainBuf := make([]byte, 256)
++	for range 2 {
++		if err := peer.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
++			t.Fatalf("peer deadline: %v", err)
++		}
++		if _, _, err := peer.ReadFrom(drainBuf); err != nil {
++			t.Fatalf("peer read uplink: %v", err)
++		}
++	}
++	for name, ch := range map[string]<-chan struct{}{
++		"uae": uaeWire.channelBound,
++		"eu":  euWire.channelBound,
++	} {
++		select {
++		case <-ch:
++		case <-time.After(3 * time.Second):
++			t.Fatalf("timed out waiting for %s ChannelBind", name)
++		}
++	}
++
++	// Send short 160-byte audio-like frames from the peer to both allocations.
++	uaePayload := bytes.Repeat([]byte{0xA1}, 160)
++	euPayload := bytes.Repeat([]byte{0xE2}, 160)
++	if _, err := peer.WriteTo(uaePayload, uaeRelay.LocalAddr()); err != nil {
++		t.Fatalf("peer -> uae: %v", err)
++	}
++	if _, err := peer.WriteTo(euPayload, euRelay.LocalAddr()); err != nil {
++		t.Fatalf("peer -> eu: %v", err)
++	}
++
++	// Both clients receive intact application payloads through their relay conns.
++	readBuf := make([]byte, 2048)
++	if err := uaeRelay.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
++		t.Fatalf("uae deadline: %v", err)
++	}
++	n, _, err := uaeRelay.ReadFrom(readBuf)
++	if err != nil {
++		t.Fatalf("uae ReadFrom: %v", err)
++	}
++	if !bytes.Equal(readBuf[:n], uaePayload) {
++		t.Fatalf("uae payload mismatch")
++	}
++
++	if err := euRelay.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
++		t.Fatalf("eu deadline: %v", err)
++	}
++	n, _, err = euRelay.ReadFrom(readBuf)
++	if err != nil {
++		t.Fatalf("eu ReadFrom: %v", err)
++	}
++	if !bytes.Equal(readBuf[:n], euPayload) {
++		t.Fatalf("eu payload mismatch")
++	}
++
++	// Verify exact wire framing: UAE received a [1297, 1300] padded STUN Data
++	// indication (attr 0x8070), while EU received exact 164-byte ChannelData.
++	var foundUAEPadded bool
++	for _, f := range uaeWire.snapshotFrames() {
++		if !stun.IsMessage(f) {
++			continue
++		}
++		msg := &stun.Message{Raw: f}
++		if msg.Decode() != nil || msg.Type != stun.NewType(stun.MethodData, stun.ClassIndication) {
++			continue
++		}
++		if len(f) < 1297 || len(f) > 1300 {
++			t.Fatalf("UAE Data indication len = %d, want [1297, 1300]", len(f))
++		}
++		var data proto.Data
++		if err := data.GetFrom(msg); err != nil || !bytes.Equal(data, uaePayload) {
++			t.Fatalf("UAE Data indication payload mismatch (err=%v)", err)
++		}
++		if last := msg.Attributes[len(msg.Attributes)-1]; last.Type != stun.AttrType(0x8070) {
++			t.Fatalf("UAE Data indication last attr = %v, want 0x8070", last.Type)
++		}
++		if int(binary.BigEndian.Uint16(f[2:4]))+20 != len(f) {
++			t.Fatalf("UAE Data indication body length mismatch")
++		}
++		foundUAEPadded = true
++	}
++	if !foundUAEPadded {
++		t.Fatalf("did not observe padded STUN Data indication on UAE wire")
++	}
++
++	var foundEUChannelData bool
++	for _, f := range euWire.snapshotFrames() {
++		if stun.IsMessage(f) {
++			msg := &stun.Message{Raw: f}
++			if msg.Decode() == nil && msg.Type == stun.NewType(stun.MethodData, stun.ClassIndication) {
++				t.Fatalf("EU received unexpected STUN Data indication (len=%d) instead of ChannelData", len(f))
++			}
++			continue
++		}
++		if proto.IsChannelData(f) {
++			cd := &proto.ChannelData{Raw: f}
++			if err := cd.Decode(); err != nil {
++				t.Fatalf("EU ChannelData decode: %v", err)
++			}
++			if len(f) != 4+len(euPayload) {
++				t.Fatalf("EU ChannelData wire len = %d, want %d", len(f), 4+len(euPayload))
++			}
++			if !bytes.Equal(cd.Data, euPayload) {
++				t.Fatalf("EU ChannelData payload mismatch")
++			}
++			foundEUChannelData = true
++		}
++	}
++	if !foundEUChannelData {
++		t.Fatalf("did not observe unpadded ChannelData on EU wire")
++	}
++
++	handlerMu.Lock()
++	defer handlerMu.Unlock()
++	if seenUsers["uae-user"] != "PA_uae|"+realm {
++		t.Fatalf("handler uae-user metadata = %q, want %q", seenUsers["uae-user"], "PA_uae|"+realm)
++	}
++	if seenUsers["eu-user"] != "PA_eu|"+realm {
++		t.Fatalf("handler eu-user metadata = %q, want %q", seenUsers["eu-user"], "PA_eu|"+realm)
++	}
 +}
 diff --git a/internal/allocation/allocation.go b/internal/allocation/allocation.go
-index 796a3f5..7d0dd09 100644
+index 796a3f5..96fb71e 100644
 --- a/internal/allocation/allocation.go
 +++ b/internal/allocation/allocation.go
-@@ -388,6 +388,19 @@ func (a *Allocation) packetConnHandler(manager *Manager) {
- 			n,
+@@ -46,6 +46,7 @@ type Allocation struct {
+ 	eventHandler        EventHandler
+ 	log                 logging.LeveledLogger
+ 	addressFamily       proto.RequestedAddressFamily // RFC 6156
++	downlinkPadTarget   int32                        // immutable after creation; <= 0 disables padding
+ 
+ 	// Relay Transport for UDP
+ 	relayPacketConn net.PacketConn
+@@ -260,6 +261,12 @@ func (a *Allocation) AddressFamily() proto.RequestedAddressFamily {
+ 	return a.addressFamily
+ }
+ 
++// DownlinkPadTarget returns the fixed-size downlink padding target for this
++// allocation (0 means padding is disabled).
++func (a *Allocation) DownlinkPadTarget() int32 {
++	return a.downlinkPadTarget
++}
++
+ // SetResponseCache cache allocation response for retransmit allocation request.
+ func (a *Allocation) SetResponseCache(transactionID [stun.TransactionIDSize]byte, attrs []stun.Setter) {
+ 	a.responseCache.Store(&allocationResponse{
+@@ -389,6 +396,18 @@ func (a *Allocation) packetConnHandler(manager *Manager) {
  			srcAddr)
  
-+		if target := downlinkPadTarget.Load(); target > 0 {
-+			// inblock.io: with downlink padding configured, media to the
-+			// client always goes as a padded Data indication (see
-+			// downlink_padding.go), never as size-revealing ChannelData.
-+			if raw := buildPaddedDataIndication(buffer[:n], srcAddr, target); raw != nil {
-+				if _, err = a.TurnSocket.WriteTo(raw, a.fiveTuple.SrcAddr); err != nil {
-+					a.log.Errorf("Failed to send padded DataIndication from allocation %v %v", srcAddr, err)
-+				}
-+				continue
-+			}
-+			// Not a UDP peer address: fall through to the normal paths.
-+		}
-+
  		if channel := a.GetChannelByAddr(srcAddr); channel != nil { // nolint:nestif
++			if a.downlinkPadTarget > 0 {
++				// inblock.io: with downlink padding enabled on this allocation,
++				// media to the client goes as a padded Data indication (see
++				// downlink_padding.go) instead of size-revealing ChannelData.
++				if raw := buildPaddedDataIndication(buffer[:n], srcAddr, a.downlinkPadTarget); raw != nil {
++					if _, err = a.TurnSocket.WriteTo(raw, a.fiveTuple.SrcAddr); err != nil {
++						a.log.Errorf("Failed to send padded DataIndication from allocation %v %v", srcAddr, err)
++					}
++					continue
++				}
++			}
++
  			channelData := &proto.ChannelData{
  				Data:   buffer[:n],
+ 				Number: channel.Number,
+@@ -399,6 +418,15 @@ func (a *Allocation) packetConnHandler(manager *Manager) {
+ 				a.log.Errorf("Failed to send ChannelData from allocation %v %v", srcAddr, err)
+ 			}
+ 		} else if p := a.GetPermission(srcAddr); p != nil {
++			if a.downlinkPadTarget > 0 {
++				if raw := buildPaddedDataIndication(buffer[:n], srcAddr, a.downlinkPadTarget); raw != nil {
++					if _, err = a.TurnSocket.WriteTo(raw, a.fiveTuple.SrcAddr); err != nil {
++						a.log.Errorf("Failed to send padded DataIndication from allocation %v %v", srcAddr, err)
++					}
++					continue
++				}
++			}
++
+ 			udpAddr, ok := srcAddr.(*net.UDPAddr)
+ 			if !ok {
+ 				a.log.Errorf("Failed to send DataIndication from allocation %v %v", srcAddr, err)
+diff --git a/internal/allocation/allocation_manager.go b/internal/allocation/allocation_manager.go
+index 07dc484..c1417f9 100644
+--- a/internal/allocation/allocation_manager.go
++++ b/internal/allocation/allocation_manager.go
+@@ -165,7 +165,7 @@ func (m *Manager) Close() error {
+ }
+ 
+ // CreateAllocation creates a new allocation and starts relaying.
+-func (m *Manager) CreateAllocation( // nolint: cyclop
++func (m *Manager) CreateAllocation(
+ 	fiveTuple *FiveTuple,
+ 	turnSocket net.PacketConn,
+ 	protocol proto.Protocol,
+@@ -173,6 +173,32 @@ func (m *Manager) CreateAllocation( // nolint: cyclop
+ 	lifetime time.Duration,
+ 	userID, realm string,
+ 	addressFamily proto.RequestedAddressFamily,
++) (*Allocation, error) {
++	return m.CreateAllocationWithDownlinkPadTarget(
++		fiveTuple,
++		turnSocket,
++		protocol,
++		requestedPort,
++		lifetime,
++		userID,
++		realm,
++		addressFamily,
++		0,
++	)
++}
++
++// CreateAllocationWithDownlinkPadTarget creates a new allocation with an
++// immutable per-allocation downlink padding target (<= 0 disables padding)
++// and starts relaying.
++func (m *Manager) CreateAllocationWithDownlinkPadTarget( // nolint: cyclop
++	fiveTuple *FiveTuple,
++	turnSocket net.PacketConn,
++	protocol proto.Protocol,
++	requestedPort int,
++	lifetime time.Duration,
++	userID, realm string,
++	addressFamily proto.RequestedAddressFamily,
++	downlinkPadTarget int32,
+ ) (*Allocation, error) {
+ 	switch {
+ 	case fiveTuple == nil:
+@@ -187,6 +213,10 @@ func (m *Manager) CreateAllocation( // nolint: cyclop
+ 		return nil, errLifetimeZero
+ 	}
+ 
++	if downlinkPadTarget < 0 {
++		downlinkPadTarget = 0
++	}
++
+ 	if alloc := m.GetAllocation(fiveTuple); alloc != nil {
+ 		return nil, fmt.Errorf("%w: %v", errDupeFiveTuple, fiveTuple)
+ 	}
+@@ -194,6 +224,7 @@ func (m *Manager) CreateAllocation( // nolint: cyclop
+ 	alloc.userID = userID
+ 	alloc.realm = realm
+ 	alloc.addressFamily = addressFamily
++	alloc.downlinkPadTarget = downlinkPadTarget
+ 
+ 	switch protocol {
+ 	case proto.ProtoUDP:
 diff --git a/internal/allocation/downlink_padding.go b/internal/allocation/downlink_padding.go
 new file mode 100644
-index 0000000..dbb9829
+index 0000000..e7c6980
 --- /dev/null
 +++ b/internal/allocation/downlink_padding.go
-@@ -0,0 +1,124 @@
+@@ -0,0 +1,118 @@
 +// SPDX-FileCopyrightText: 2026 inblock.io
 +//
 +// Licensed under the Apache License, Version 2.0 (the "License");
@@ -81,18 +490,21 @@ index 0000000..dbb9829
 +import (
 +	"encoding/binary"
 +	"net"
-+	"sync/atomic"
 +
 +	"github.com/pion/stun/v3"
 +
 +	"github.com/pion/turn/v5/internal/proto"
 +)
 +
-+// Downlink padding (inblock.io): when a fixed size is configured, every media
-+// packet the server relays to a client is sent as a STUN Data indication
-+// padded to that size, so the relayed flow carries no per-packet size
-+// information (audio is normally ~200 bytes, video ~1200, which makes relayed
-+// calls stand out from bulk TLS traffic on the same host).
++// Downlink padding (inblock.io): when an allocation is created with a positive
++// downlinkPadTarget (resolved per allocation at Allocate time via
++// turn.ServerConfig.DownlinkPadTargetHandler), every permitted media packet the
++// server relays to that client is sent as a STUN Data indication padded to that
++// size, so the relayed flow carries no per-packet size information (audio is
++// normally ~200 bytes, video ~1200, which makes relayed calls stand out from
++// bulk TLS traffic on the same host). Allocations created with target <= 0 keep
++// exact upstream behaviour (ChannelData when channel-bound, unpadded Data
++// indication otherwise).
 +//
 +// The padding rides an unregistered STUN attribute inside the Data indication,
 +// not extra bytes between messages: TURN-over-TCP framing is self-delimiting
@@ -100,10 +512,11 @@ index 0000000..dbb9829
 +// Comprehension-optional attribute types (0x8000-0xFFFF) must be ignored by
 +// receivers that do not understand them (RFC 8489 s. 14.2), so no client
 +// change is needed. The Data indication is the base TURN delivery mechanism
-+// every client implements; with padding active the server stops using the
-+// ChannelData optimization for server-to-client media (RFC 5766 s. 11.7 says
-+// the server sends a ChannelData message when a channel is bound - a
-+// deliberate deviation, accepted for the traffic-shape goal).
++// every client implements; with padding active on an allocation the server
++// stops using the ChannelData optimization for server-to-client media (RFC 5766
++// s. 11.7 says the server sends a ChannelData message when a channel is bound -
++// a deliberate deviation, accepted for the traffic-shape goal). Peer
++// channel/permission checks (RFC 5766 s. 10.3) are always enforced first.
 +//
 +// Only server-to-client media is padded. Client-to-server messages and TURN
 +// control traffic (allocate/refresh/permission responses) are untouched: the
@@ -118,20 +531,6 @@ index 0000000..dbb9829
 +	// code has no new cross-package surface.
 +	stunHeaderSize = 20
 +)
-+
-+// downlinkPadTarget is the configured fixed message size, 0 = off. It is set
-+// once through SetDownlinkPadTarget before the server starts accepting
-+// allocations; the server's allocations are created strictly after that, so
-+// the plain (non-atomic-read) Store here only guards against torn writes on
-+// 32-bit platforms.
-+var downlinkPadTarget atomic.Int32
-+
-+// SetDownlinkPadTarget enables downlink padding when bytes is > 0 and disables
-+// it when 0. Values below 0 are ignored. Must be called before turn.NewServer,
-+// never after (see the var's comment).
-+func SetDownlinkPadTarget(bytes int32) {
-+	downlinkPadTarget.Store(bytes)
-+}
 +
 +// buildPaddedDataIndication returns a Data indication carrying payload from
 +// srcAddr, padded to target bytes when it would be shorter. It returns nil
@@ -174,6 +573,10 @@ index 0000000..dbb9829
 +	if bodyLen+stunHeaderSize != len(raw) {
 +		return raw
 +	}
++	newBodyLen := bodyLen + 4 + attrLen
++	if newBodyLen > 0xFFFF {
++		return raw
++	}
 +
 +	out := make([]byte, 0, len(raw)+4+attrLen)
 +	out = append(out, raw...)
@@ -183,15 +586,15 @@ index 0000000..dbb9829
 +	out = append(out, attrHeader[:]...)
 +	out = append(out, make([]byte, attrLen)...)
 +
-+	binary.BigEndian.PutUint16(out[2:4], uint16(bodyLen+4+attrLen))
++	binary.BigEndian.PutUint16(out[2:4], uint16(newBodyLen))
 +	return out
 +}
 diff --git a/internal/allocation/downlink_padding_test.go b/internal/allocation/downlink_padding_test.go
 new file mode 100644
-index 0000000..c1709de
+index 0000000..a681641
 --- /dev/null
 +++ b/internal/allocation/downlink_padding_test.go
-@@ -0,0 +1,119 @@
+@@ -0,0 +1,389 @@
 +// SPDX-FileCopyrightText: 2026 inblock.io
 +//
 +// Licensed under the Apache License, Version 2.0 (the "License");
@@ -213,7 +616,9 @@ index 0000000..c1709de
 +	"encoding/binary"
 +	"net"
 +	"testing"
++	"time"
 +
++	"github.com/pion/logging"
 +	"github.com/pion/stun/v3"
 +
 +	"github.com/pion/turn/v5/internal/proto"
@@ -311,3 +716,410 @@ index 0000000..c1709de
 +		}
 +	}
 +}
++
++func newTestDownlinkManager(t *testing.T) *Manager {
++	t.Helper()
++	m, err := NewManager(ManagerConfig{
++		LeveledLogger: logging.NewDefaultLoggerFactory().NewLogger("turn-test"),
++		AllocatePacketConn: func(AllocateListenerConfig) (net.PacketConn, net.Addr, error) {
++			conn, err := net.ListenPacket("udp4", "127.0.0.1:0")
++			if err != nil {
++				return nil, nil, err
++			}
++			return conn, conn.LocalAddr(), nil
++		},
++		AllocateListener: func(AllocateListenerConfig) (net.Listener, net.Addr, error) {
++			ln, err := net.Listen("tcp4", "127.0.0.1:0")
++			if err != nil {
++				return nil, nil, err
++			}
++			return ln, ln.Addr(), nil
++		},
++		AllocateConn: func(AllocateConnConfig) (net.Conn, error) {
++			return nil, net.ErrClosed
++		},
++	})
++	if err != nil {
++		t.Fatalf("NewManager: %v", err)
++	}
++	t.Cleanup(func() { _ = m.Close() })
++	return m
++}
++
++func listenLoopbackUDP(t *testing.T) net.PacketConn {
++	t.Helper()
++	conn, err := net.ListenPacket("udp4", "127.0.0.1:0")
++	if err != nil {
++		t.Fatalf("ListenPacket: %v", err)
++	}
++	t.Cleanup(func() { _ = conn.Close() })
++	return conn
++}
++
++func TestAllocationPerAllocationDownlinkPadding(t *testing.T) {
++	m := newTestDownlinkManager(t)
++
++	// Two clients backed by the same Manager: one padded (1300 B) and one
++	// unpadded (0), both channel-bound to the same UDP peer.
++	turnSockPadded := listenLoopbackUDP(t)
++	clientPadded := listenLoopbackUDP(t)
++	turnSockUnpadded := listenLoopbackUDP(t)
++	clientUnpadded := listenLoopbackUDP(t)
++	peer := listenLoopbackUDP(t)
++	permPeer := listenLoopbackUDP(t)
++
++	allocPadded, err := m.CreateAllocationWithDownlinkPadTarget(
++		&FiveTuple{
++			SrcAddr:  clientPadded.LocalAddr(),
++			DstAddr:  turnSockPadded.LocalAddr(),
++			Protocol: UDP,
++		},
++		turnSockPadded,
++		proto.ProtoUDP,
++		0,
++		time.Minute,
++		"PA_uae",
++		"livekit",
++		proto.RequestedFamilyIPv4,
++		1300,
++	)
++	if err != nil {
++		t.Fatalf("create padded allocation: %v", err)
++	}
++	if got := allocPadded.DownlinkPadTarget(); got != 1300 {
++		t.Fatalf("padded DownlinkPadTarget() = %d, want 1300", got)
++	}
++
++	// Negative target clamps to 0 (unpadded).
++	allocUnpadded, err := m.CreateAllocationWithDownlinkPadTarget(
++		&FiveTuple{
++			SrcAddr:  clientUnpadded.LocalAddr(),
++			DstAddr:  turnSockUnpadded.LocalAddr(),
++			Protocol: UDP,
++		},
++		turnSockUnpadded,
++		proto.ProtoUDP,
++		0,
++		time.Minute,
++		"PA_eu",
++		"livekit",
++		proto.RequestedFamilyIPv4,
++		-10,
++	)
++	if err != nil {
++		t.Fatalf("create unpadded allocation: %v", err)
++	}
++	if got := allocUnpadded.DownlinkPadTarget(); got != 0 {
++		t.Fatalf("unpadded DownlinkPadTarget() = %d, want 0", got)
++	}
++
++	logger := logging.NewDefaultLoggerFactory().NewLogger("turn-test")
++	if err := allocPadded.AddChannelBind(NewChannelBind(proto.MinChannelNumber, peer.LocalAddr(), logger), time.Minute, time.Minute); err != nil {
++		t.Fatalf("bind channel padded: %v", err)
++	}
++	if err := allocUnpadded.AddChannelBind(NewChannelBind(proto.MinChannelNumber, peer.LocalAddr(), logger), time.Minute, time.Minute); err != nil {
++		t.Fatalf("bind channel unpadded: %v", err)
++	}
++
++	payloadPadded := bytes.Repeat([]byte{0xA5}, 160)
++	payloadUnpadded := bytes.Repeat([]byte{0x5A}, 160)
++
++	if _, err := peer.WriteTo(payloadPadded, allocPadded.RelayAddr); err != nil {
++		t.Fatalf("peer write to padded relay: %v", err)
++	}
++	if _, err := peer.WriteTo(payloadUnpadded, allocUnpadded.RelayAddr); err != nil {
++		t.Fatalf("peer write to unpadded relay: %v", err)
++	}
++
++	buf := make([]byte, 2048)
++
++	// Padded allocation must emit a [1297, 1300]-byte STUN Data indication with
++	// intact payload, peer address, and 0x8070 padding attribute.
++	if err := clientPadded.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
++		t.Fatalf("set deadline padded: %v", err)
++	}
++	n, _, err := clientPadded.ReadFrom(buf)
++	if err != nil {
++		t.Fatalf("read padded client: %v", err)
++	}
++	rawPadded := append([]byte(nil), buf[:n]...)
++	if len(rawPadded) < 1297 || len(rawPadded) > 1300 {
++		t.Fatalf("padded frame length %d not in [1297, 1300]", len(rawPadded))
++	}
++	if !stun.IsMessage(rawPadded) {
++		t.Fatalf("padded frame is not a STUN message")
++	}
++	msg := &stun.Message{Raw: rawPadded}
++	if err := msg.Decode(); err != nil {
++		t.Fatalf("decode padded STUN message: %v", err)
++	}
++	if msg.Type != stun.NewType(stun.MethodData, stun.ClassIndication) {
++		t.Fatalf("padded message type = %v, want Data indication", msg.Type)
++	}
++	var gotPeer proto.PeerAddress
++	if err := gotPeer.GetFrom(msg); err != nil || gotPeer.String() != peer.LocalAddr().String() {
++		t.Fatalf("padded peer = %v (err %v), want %v", gotPeer, err, peer.LocalAddr())
++	}
++	var gotData proto.Data
++	if err := gotData.GetFrom(msg); err != nil || !bytes.Equal(gotData, payloadPadded) {
++		t.Fatalf("padded DATA mismatch (err %v)", err)
++	}
++	if last := msg.Attributes[len(msg.Attributes)-1]; last.Type != stunAttrTypePadding {
++		t.Fatalf("padded last attribute = %v, want %v", last.Type, stunAttrTypePadding)
++	}
++
++	// Unpadded allocation must emit an exact ChannelData frame (4 + len(payload)).
++	if err := clientUnpadded.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
++		t.Fatalf("set deadline unpadded: %v", err)
++	}
++	n, _, err = clientUnpadded.ReadFrom(buf)
++	if err != nil {
++		t.Fatalf("read unpadded client: %v", err)
++	}
++	rawUnpadded := append([]byte(nil), buf[:n]...)
++	if !proto.IsChannelData(rawUnpadded) {
++		t.Fatalf("unpadded frame is not ChannelData (len=%d)", len(rawUnpadded))
++	}
++	if len(rawUnpadded) != 4+len(payloadUnpadded) {
++		t.Fatalf("unpadded ChannelData length = %d, want %d", len(rawUnpadded), 4+len(payloadUnpadded))
++	}
++	cd := &proto.ChannelData{Raw: rawUnpadded}
++	if err := cd.Decode(); err != nil {
++		t.Fatalf("decode ChannelData: %v", err)
++	}
++	if cd.Number != proto.MinChannelNumber || !bytes.Equal(cd.Data, payloadUnpadded) {
++		t.Fatalf("ChannelData mismatch: ch=%v len=%d", cd.Number, len(cd.Data))
++	}
++
++	// Permission-only (no channel bind) on padded allocation also sends padded
++	// Data indication, while unpadded sends an unpadded Data indication.
++	allocPadded.AddPermission(NewPermission(permPeer.LocalAddr(), logger, time.Minute))
++	allocUnpadded.AddPermission(NewPermission(permPeer.LocalAddr(), logger, time.Minute))
++
++	if _, err := permPeer.WriteTo(payloadPadded, allocPadded.RelayAddr); err != nil {
++		t.Fatalf("permPeer write padded: %v", err)
++	}
++	if _, err := permPeer.WriteTo(payloadUnpadded, allocUnpadded.RelayAddr); err != nil {
++		t.Fatalf("permPeer write unpadded: %v", err)
++	}
++
++	if err := clientPadded.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
++		t.Fatalf("set deadline perm padded: %v", err)
++	}
++	n, _, err = clientPadded.ReadFrom(buf)
++	if err != nil {
++		t.Fatalf("read perm padded: %v", err)
++	}
++	if n < 1297 || n > 1300 {
++		t.Fatalf("permission-only padded frame len = %d, want [1297, 1300]", n)
++	}
++
++	if err := clientUnpadded.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
++		t.Fatalf("set deadline perm unpadded: %v", err)
++	}
++	n, _, err = clientUnpadded.ReadFrom(buf)
++	if err != nil {
++		t.Fatalf("read perm unpadded: %v", err)
++	}
++	if n >= 1297 || !stun.IsMessage(buf[:n]) {
++		t.Fatalf("permission-only unpadded frame len = %d, expected unpadded STUN Data indication", n)
++	}
++}
++
++func TestAllocationPaddedRespectsPermissions(t *testing.T) {
++	m := newTestDownlinkManager(t)
++
++	turnSock := listenLoopbackUDP(t)
++	clientSock := listenLoopbackUDP(t)
++	unpermittedPeer := listenLoopbackUDP(t)
++
++	alloc, err := m.CreateAllocationWithDownlinkPadTarget(
++		&FiveTuple{
++			SrcAddr:  clientSock.LocalAddr(),
++			DstAddr:  turnSock.LocalAddr(),
++			Protocol: UDP,
++		},
++		turnSock,
++		proto.ProtoUDP,
++		0,
++		time.Minute,
++		"PA_uae_perm",
++		"livekit",
++		proto.RequestedFamilyIPv4,
++		1300,
++	)
++	if err != nil {
++		t.Fatalf("create padded allocation: %v", err)
++	}
++
++	// RFC 5766 §10.3: a datagram from a peer with neither permission nor channel
++	// bind MUST be dropped, even when downlink padding is enabled.
++	payload := bytes.Repeat([]byte{0xCC}, 160)
++	if _, err := unpermittedPeer.WriteTo(payload, alloc.RelayAddr); err != nil {
++		t.Fatalf("unpermitted peer write: %v", err)
++	}
++
++	buf := make([]byte, 2048)
++	if err := clientSock.SetReadDeadline(time.Now().Add(200 * time.Millisecond)); err != nil {
++		t.Fatalf("set deadline: %v", err)
++	}
++	if n, _, err := clientSock.ReadFrom(buf); err == nil {
++		t.Fatalf("unpermitted peer datagram leaked to client (%d bytes)", n)
++	}
++
++	// Once permission is added, the same peer's datagram is relayed and padded.
++	logger := logging.NewDefaultLoggerFactory().NewLogger("turn-test")
++	alloc.AddPermission(NewPermission(unpermittedPeer.LocalAddr(), logger, time.Minute))
++	if _, err := unpermittedPeer.WriteTo(payload, alloc.RelayAddr); err != nil {
++		t.Fatalf("permitted peer write: %v", err)
++	}
++	if err := clientSock.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
++		t.Fatalf("set deadline after perm: %v", err)
++	}
++	n, _, err := clientSock.ReadFrom(buf)
++	if err != nil {
++		t.Fatalf("expected padded datagram after AddPermission: %v", err)
++	}
++	if n < 1297 || n > 1300 {
++		t.Fatalf("padded length after AddPermission = %d, want [1297, 1300]", n)
++	}
++}
+diff --git a/internal/server/server.go b/internal/server/server.go
+index 77796cd..086e0d1 100644
+--- a/internal/server/server.go
++++ b/internal/server/server.go
+@@ -35,6 +35,9 @@ type Request struct {
+ 	// Quota Handler
+ 	QuotaHandler func(username string, realm string, srcAddr net.Addr) (ok bool)
+ 
++	// DownlinkPadTargetHandler resolves per-allocation downlink padding target (<= 0 disables).
++	DownlinkPadTargetHandler func(username, userID, realm string, srcAddr net.Addr) int32
++
+ 	Log   logging.LeveledLogger
+ 	Realm string
+ 
+diff --git a/internal/server/turn.go b/internal/server/turn.go
+index 5bd07cd..5e84084 100644
+--- a/internal/server/turn.go
++++ b/internal/server/turn.go
+@@ -221,8 +221,23 @@ func handleAllocateRequest(req Request, stunMsg *stun.Message) error { //nolint:
+ 	//    with a 300 (Try Alternate) error if it wishes to redirect the
+ 	//    client to a different server.  The use of this error code and
+ 	//    attribute follow the specification in [RFC5389].
++	var downlinkPadTarget int32
++	if req.DownlinkPadTargetHandler != nil {
++		usernameAttr := &stun.Username{}
++		_ = usernameAttr.GetFrom(stunMsg)
++		downlinkPadTarget = req.DownlinkPadTargetHandler(
++			usernameAttr.String(),
++			userID,
++			realmAttr.String(),
++			req.SrcAddr,
++		)
++		if downlinkPadTarget < 0 {
++			downlinkPadTarget = 0
++		}
++	}
++
+ 	lifetimeDuration := allocationLifeTime(req, stunMsg)
+-	alloc, err := req.AllocationManager.CreateAllocation(
++	alloc, err := req.AllocationManager.CreateAllocationWithDownlinkPadTarget(
+ 		fiveTuple,
+ 		req.Conn,
+ 		requestedTransport.Protocol,
+@@ -231,6 +246,7 @@ func handleAllocateRequest(req Request, stunMsg *stun.Message) error { //nolint:
+ 		userID,
+ 		realmAttr.String(),
+ 		requestedFamily,
++		downlinkPadTarget,
+ 	)
+ 	if err != nil {
+ 		return buildAndSendErr(req.Conn, req.SrcAddr, err, insufficientCapacityMsg...)
+diff --git a/server.go b/server.go
+index b0e3a2d..d4c54e0 100644
+--- a/server.go
++++ b/server.go
+@@ -24,10 +24,11 @@ const (
+ 
+ // Server is an instance of the Pion TURN Server.
+ type Server struct {
+-	log                 logging.LeveledLogger
+-	authHandler         AuthHandler
+-	quotaHandler        QuotaHandler
+-	realm               string
++	log                      logging.LeveledLogger
++	authHandler              AuthHandler
++	quotaHandler             QuotaHandler
++	downlinkPadTargetHandler DownlinkPadTargetHandler
++	realm                    string
+ 	channelBindTimeout  time.Duration
+ 	permissionTimeout   time.Duration
+ 	allocationLifetime  time.Duration
+@@ -63,10 +64,11 @@ func NewServer(config ServerConfig) (*Server, error) { //nolint:gocognit,cyclop
+ 	}
+ 
+ 	server := &Server{
+-		log:                 loggerFactory.NewLogger("turn"),
+-		authHandler:         config.AuthHandler,
+-		quotaHandler:        config.QuotaHandler,
+-		realm:               config.Realm,
++		log:                      loggerFactory.NewLogger("turn"),
++		authHandler:              config.AuthHandler,
++		quotaHandler:             config.QuotaHandler,
++		downlinkPadTargetHandler: config.DownlinkPadTargetHandler,
++		realm:                    config.Realm,
+ 		channelBindTimeout:  config.ChannelBindTimeout,
+ 		permissionTimeout:   config.PermissionTimeout,
+ 		allocationLifetime:  config.AllocationLifetime,
+@@ -266,20 +268,21 @@ func (s *Server) readLoop(conn net.PacketConn, allocationManager *allocation.Man
+ 		}
+ 
+ 		if err := server.HandleRequest(server.Request{
+-			Conn:                conn,
+-			SrcAddr:             addr,
+-			Buff:                buf[:n],
+-			TLS:                 tlsState,
+-			Log:                 s.log,
+-			AuthHandler:         s.authHandler,
+-			QuotaHandler:        s.quotaHandler,
+-			Realm:               s.realm,
+-			AllocationManager:   allocationManager,
+-			ChannelBindTimeout:  s.channelBindTimeout,
+-			PermissionTimeout:   s.permissionTimeout,
+-			AllocationLifetime:  s.allocationLifetime,
+-			StrictAddressFamily: s.strictAddressFamily,
+-			NonceHash:           s.nonceHash,
++			Conn:                     conn,
++			SrcAddr:                  addr,
++			Buff:                     buf[:n],
++			TLS:                      tlsState,
++			Log:                      s.log,
++			AuthHandler:              s.authHandler,
++			QuotaHandler:             s.quotaHandler,
++			DownlinkPadTargetHandler: s.downlinkPadTargetHandler,
++			Realm:                    s.realm,
++			AllocationManager:        allocationManager,
++			ChannelBindTimeout:       s.channelBindTimeout,
++			PermissionTimeout:        s.permissionTimeout,
++			AllocationLifetime:       s.allocationLifetime,
++			StrictAddressFamily:      s.strictAddressFamily,
++			NonceHash:                s.nonceHash,
+ 		}); err != nil {
+ 			if s.eventHandler.OnAllocationError != nil {
+ 				s.eventHandler.OnAllocationError(addr, conn.LocalAddr(), allocation.UDP.String(), err.Error())
+diff --git a/server_config.go b/server_config.go
+index 221ef99..e7efb76 100644
+--- a/server_config.go
++++ b/server_config.go
+@@ -153,6 +153,11 @@ type ServerConfig struct {
+ 	// per-user quota is exceeded.
+ 	QuotaHandler QuotaHandler
+ 
++	// DownlinkPadTargetHandler is an optional callback used to resolve a
++	// per-allocation fixed-size downlink padding target (in bytes) after
++	// Allocate authentication succeeds. Returning <= 0 disables padding.
++	DownlinkPadTargetHandler DownlinkPadTargetHandler
++
+ 	// EventHandlers is a set of callbacks for tracking allocation lifecycle.
+ 	EventHandler EventHandler
+ 

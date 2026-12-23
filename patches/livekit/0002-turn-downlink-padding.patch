@@ -1,31 +1,167 @@
+diff --git a/pkg/service/roommanager.go b/pkg/service/roommanager.go
+index aa6fe1c..f772b32 100644
+--- a/pkg/service/roommanager.go
++++ b/pkg/service/roommanager.go
+@@ -99,8 +99,9 @@ type RoomManager struct {
+ 	httpSignalParticipantServers utils.MultitonService[rpc.ParticipantTopic]
+ 	whipParticipantServers       utils.MultitonService[rpc.ParticipantTopic]
+ 
+-	iceConfigCache *sutils.IceConfigCache[iceConfigCacheKey]
+-	relayPolicy    *RelayPolicy
++	iceConfigCache       *sutils.IceConfigCache[iceConfigCacheKey]
++	relayPolicy          *RelayPolicy
++	turnDownlinkPadBytes int32
+ 
+ 	forwardStats *sfu.ForwardStats
+ 
+@@ -134,6 +135,19 @@ func NewLocalRoomManager(
+ 	if err != nil {
+ 		return nil, err
+ 	}
++	turnDownlinkPadBytes, err := parseTurnDownlinkPadEnv()
++	if err != nil {
++		return nil, err
++	}
++	if turnDownlinkPadBytes > 0 {
++		if relayPolicy == nil {
++			logger.Warnw("TURN downlink padding configured without an active relay policy; no allocations will be padded", nil, "bytes", turnDownlinkPadBytes)
++		} else if padded := relayPolicy.PaddedPolicyNames(); len(padded) == 0 {
++			logger.Warnw("TURN downlink padding configured but no loaded relay policy enables downlink_padding", nil, "bytes", turnDownlinkPadBytes, "dir", relayPolicy.dir)
++		} else {
++			logger.Infow("TURN downlink padding scoped to relay policies", "bytes", turnDownlinkPadBytes, "padded_policies", padded)
++		}
++	}
+ 
+ 	r := &RoomManager{
+ 		config:            conf,
+@@ -155,8 +169,9 @@ func NewLocalRoomManager(
+ 
+ 		rooms: make(map[livekit.RoomName]*rtc.Room),
+ 
+-		iceConfigCache: sutils.NewIceConfigCache[iceConfigCacheKey](0),
+-		relayPolicy:    relayPolicy,
++		iceConfigCache:       sutils.NewIceConfigCache[iceConfigCacheKey](0),
++		relayPolicy:          relayPolicy,
++		turnDownlinkPadBytes: turnDownlinkPadBytes,
+ 
+ 		serverInfo: &livekit.ServerInfo{
+ 			Edition:       livekit.ServerInfo_Standard,
+@@ -384,10 +399,11 @@ func (r *RoomManager) StartSession(
+ 				requestSource,
+ 				responseSink,
+ 				iceConfig,
+-				r.iceServersForParticipant(
++				r.iceServersForParticipantForAddr(
+ 					apiKey,
+ 					participant,
+ 					iceConfig.PreferenceSubscriber == livekit.ICECandidateType_ICT_TLS,
++					pi.Client.GetAddress(),
+ 				),
+ 				pi.ReconnectReason,
+ 			); err != nil {
+@@ -1067,7 +1083,21 @@ func (r *RoomManager) DeleteDispatch(ctx context.Context, req *livekit.DeleteAge
+ 	return disp, nil
+ }
+ 
++func (r *RoomManager) shouldPadParticipantDownlink(participant types.LocalParticipant, addr string) bool {
++	if r.turnDownlinkPadBytes <= 0 || r.relayPolicy == nil {
++		return false
++	}
++	if addr == "" {
++		addr = participant.GetClientInfo().GetAddress()
++	}
++	return r.relayPolicy.MatchPolicy(addr).DownlinkPadding
++}
++
+ func (r *RoomManager) iceServersForParticipant(apiKey string, participant types.LocalParticipant, tlsOnly bool) []*livekit.ICEServer {
++	return r.iceServersForParticipantForAddr(apiKey, participant, tlsOnly, "")
++}
++
++func (r *RoomManager) iceServersForParticipantForAddr(apiKey string, participant types.LocalParticipant, tlsOnly bool, addr string) []*livekit.ICEServer {
+ 	var iceServers []*livekit.ICEServer
+ 	rtcConf := r.config.RTC
+ 
+@@ -1090,8 +1120,8 @@ func (r *RoomManager) iceServersForParticipant(apiKey string, participant types.
+ 			urls = append(urls, fmt.Sprintf("turns:%s:443?transport=tcp", r.config.TURN.Domain))
+ 		}
+ 		if len(urls) > 0 {
+-			username, expiry := r.turnAuthHandler.CreateUsername(apiKey, participant.ID(), r.config.TURN.TTLSeconds)
+-			password, err := r.turnAuthHandler.CreatePassword(apiKey, participant.ID(), expiry)
++			pad := r.shouldPadParticipantDownlink(participant, addr)
++			username, password, err := r.turnAuthHandler.createTurnCredentials(apiKey, participant.ID(), r.config.TURN.TTLSeconds, pad)
+ 			if err != nil {
+ 				participant.GetLogger().Warnw("could not create turn password", err)
+ 				hasSTUN = false
 diff --git a/pkg/service/turn.go b/pkg/service/turn.go
-index 99c0e41..0fd7656 100644
+index 99c0e41..f661d2d 100644
 --- a/pkg/service/turn.go
 +++ b/pkg/service/turn.go
 @@ -110,6 +110,17 @@ func NewTurnServer(conf *config.Config, authHandler turn.AuthHandler, standalone
  	logValues = append(logValues, "turn.relay_range_end", turnConf.RelayPortRangeEnd)
  	logValues = append(logValues, "turn.per_user_relay_allocation_limit", turnConf.PerUserRelayAllocationLimit)
  
-+	// Downlink padding (LIVEKIT_TURN_DOWNLINK_PAD_BYTES, see turnpad.go):
-+	// applied here, before turn.NewServer below creates the server, because
-+	// the patched module reads the target server-wide.
-+	padBytes, err := applyTurnDownlinkPad()
++	// Downlink padding (LIVEKIT_TURN_DOWNLINK_PAD_BYTES, see turnpad.go), scoped per allocation.
++	padBytes, err := parseTurnDownlinkPadEnv()
 +	if err != nil {
 +		return nil, err
 +	}
 +	if padBytes > 0 {
-+		logValues = append(logValues, "turn.downlink_pad_bytes", padBytes)
++		serverConfig.DownlinkPadTargetHandler = newTurnDownlinkPadTargetHandler(padBytes)
++		logger.Infow("TURN downlink padding enabled (policy-scoped)", "bytes", padBytes)
++		logValues = append(logValues, "turn.downlink_pad_bytes", padBytes, "turn.downlink_pad_scope", "policy")
 +	}
 +
  	// embedded TURN shares the host with the SFU, limit relays to this host to its media ports
  	var localIPs map[netip.Addr]struct{}
  	var mediaPorts []portRange
+@@ -337,21 +348,10 @@ func (h *TURNAuthHandler) computePassword(apiKey string, pID livekit.Participant
+ 
+ func (h *TURNAuthHandler) HandleAuth(ra *turn.RequestAttributes) (userID string, key []byte, ok bool) {
+ 	username := ra.Username
+-	decoded, err := base62.DecodeString(username)
++	apiKey, pID, expiry, downlinkPadding, err := parseTurnUsernameParts(username)
+ 	if err != nil {
+ 		return "", nil, false
+ 	}
+-	parts := strings.Split(string(decoded), "|")
+-	if len(parts) != 3 {
+-		return "", nil, false
+-	}
+-	expiry, err := strconv.ParseInt(parts[2], 10, 64)
+-	if err != nil {
+-		return "", nil, false
+-	}
+-	if expiry == 0 {
+-		return "", nil, false
+-	}
+ 	expiryTime := time.Unix(expiry, 0)
+ 	if time.Now().After(expiryTime) {
+ 		// TTL only applies to initial allocation. Refresh / CreatePermission /
+@@ -359,14 +359,14 @@ func (h *TURNAuthHandler) HandleAuth(ra *turn.RequestAttributes) (userID string,
+ 		// username/password but skip the TTL check so long-running sessions can
+ 		// keep refreshing past the credential expiry.
+ 		if ra.Method == stun.MethodAllocate {
+-			logger.Infow("TURN credential expired", "username", decoded, "participantID", parts[1], "expiry", expiryTime, "method", ra.Method)
++			logger.Infow("TURN credential expired", "participantID", pID, "expiry", expiryTime, "method", ra.Method)
+ 			return "", nil, false
+ 		}
+ 	}
+-	password, err := h.computePassword(parts[0], livekit.ParticipantID(parts[1]), expiry)
++	password, err := h.computePasswordWithPad(apiKey, pID, expiry, downlinkPadding)
+ 	if err != nil {
+-		logger.Warnw("could not create TURN password", err, "username", decoded)
++		logger.Warnw("could not create TURN password", err, "participantID", pID)
+ 		return "", nil, false
+ 	}
+-	return parts[1], turn.GenerateAuthKey(username, LivekitRealm, password), true
++	return string(pID), turn.GenerateAuthKey(username, LivekitRealm, password), true
+ }
 diff --git a/pkg/service/turnpad.go b/pkg/service/turnpad.go
 new file mode 100644
-index 0000000..6b55f3e
+index 0000000..085abe3
 --- /dev/null
 +++ b/pkg/service/turnpad.go
-@@ -0,0 +1,71 @@
+@@ -0,0 +1,170 @@
 +// Copyright 2026 inblock.io
 +//
 +// Licensed under the Apache License, Version 2.0 (the "License");
@@ -43,25 +179,40 @@ index 0000000..6b55f3e
 +package service
 +
 +import (
++	"crypto/sha256"
++	"errors"
 +	"fmt"
++	"net"
 +	"os"
 +	"strconv"
 +	"strings"
++	"time"
 +
++	"github.com/jxskiss/base62"
 +	"github.com/pion/turn/v5"
 +
++	"github.com/livekit/protocol/livekit"
 +	"github.com/livekit/protocol/logger"
++
++	"github.com/livekit/livekit-server/pkg/config"
 +)
 +
 +const (
-+	// turnDownlinkPadEnv sets the fixed size, in bytes, that every
-+	// server-to-client TURN media message is padded up to (see
++	// turnDownlinkPadEnv sets the fixed size, in bytes, that server-to-client
++	// TURN media messages are padded up to for allocations whose credential
++	// opts in via a relay policy with downlink_padding: true (see
 +	// patches/pion-turn/0001-downlink-padding.patch in the image build).
 +	// Unset/empty disables it: upstream behaviour.
 +	turnDownlinkPadEnv = "LIVEKIT_TURN_DOWNLINK_PAD_BYTES"
 +
 +	turnDownlinkPadMin = 64
 +	turnDownlinkPadMax = 60000
++
++	// turnUsernamePadFlag is the 4th pipe-delimited field in a padded TURN
++	// username (<apiKey>|<pID>|<expiry>|pad). It is also included in the
++	// password hash input (<secret>|<pID>|<expiry>|pad) so clients cannot
++	// forge or strip the padding flag without breaking MESSAGE-INTEGRITY.
++	turnUsernamePadFlag = "pad"
 +)
 +
 +// parseTurnDownlinkPadEnv validates turnDownlinkPadEnv. A set but invalid
@@ -82,27 +233,111 @@ index 0000000..6b55f3e
 +	return int32(n), nil
 +}
 +
-+// applyTurnDownlinkPad wires the parsed env into the TURN server. It must run
-+// before the TURN server is created: the padding target is read server-wide
-+// by the patched module, and a value applied after allocations exist is not
-+// guaranteed to take effect.
-+func applyTurnDownlinkPad() (int32, error) {
-+	n, err := parseTurnDownlinkPadEnv()
++// parseTurnUsernameParts decodes a LiveKit TURN username in either the
++// upstream 3-part format (<apiKey>|<pID>|<expiry>) or the padded 4-part format
++// (<apiKey>|<pID>|<expiry>|pad). Any other part count, unknown 4th field,
++// non-integer expiry, or zero expiry is rejected.
++func parseTurnUsernameParts(username string) (apiKey string, pID livekit.ParticipantID, expiry int64, downlinkPadding bool, err error) {
++	decoded, err := base62.DecodeString(username)
 +	if err != nil {
-+		return 0, err
++		return "", "", 0, false, err
 +	}
-+	if n > 0 {
-+		turn.SetDownlinkPadTarget(n)
-+		logger.Infow("TURN downlink padding enabled", "bytes", n)
++	parts := strings.Split(string(decoded), "|")
++	switch len(parts) {
++	case 3:
++		downlinkPadding = false
++	case 4:
++		if parts[3] != turnUsernamePadFlag {
++			return "", "", 0, false, errors.New("invalid username")
++		}
++		downlinkPadding = true
++	default:
++		return "", "", 0, false, errors.New("invalid username")
 +	}
-+	return n, nil
++	expiry, err = strconv.ParseInt(parts[2], 10, 64)
++	if err != nil {
++		return "", "", 0, false, err
++	}
++	if expiry == 0 {
++		return "", "", 0, false, ErrExpired
++	}
++	return parts[0], livekit.ParticipantID(parts[1]), expiry, downlinkPadding, nil
++}
++
++// turnUsernameRequestsDownlinkPadding reports whether username is a valid
++// 4-part padded LiveKit TURN username.
++func turnUsernameRequestsDownlinkPadding(username string) bool {
++	_, _, _, downlinkPadding, err := parseTurnUsernameParts(username)
++	return err == nil && downlinkPadding
++}
++
++func (h *TURNAuthHandler) computePasswordWithPad(apiKey string, pID livekit.ParticipantID, expiry int64, downlinkPadding bool) (string, error) {
++	if !downlinkPadding {
++		return h.computePassword(apiKey, pID, expiry)
++	}
++	secret := h.keyProvider.GetSecret(apiKey)
++	if secret == "" {
++		return "", ErrInvalidAPIKey
++	}
++
++	keyInput := fmt.Sprintf("%s|%s|%d|%s", secret, pID, expiry, turnUsernamePadFlag)
++	sum := sha256.Sum256([]byte(keyInput))
++	return base62.EncodeToString(sum[:]), nil
++}
++
++// createTurnCredentials mints TURN credentials for a participant. When
++// downlinkPadding is false it produces the exact upstream 3-part format; when
++// true it appends |pad to both the username and the password hash input.
++func (h *TURNAuthHandler) createTurnCredentials(apiKey string, pID livekit.ParticipantID, ttlSeconds int, downlinkPadding bool) (username, password string, err error) {
++	if !downlinkPadding {
++		var expiry int64
++		username, expiry = h.CreateUsername(apiKey, pID, ttlSeconds)
++		password, err = h.CreatePassword(apiKey, pID, expiry)
++		if err != nil {
++			return "", "", err
++		}
++		return username, password, nil
++	}
++
++	ttlSeconds, _ = config.ClampTURNTTLSeconds(ttlSeconds)
++	expiry := time.Now().Add(time.Duration(ttlSeconds) * time.Second).Unix()
++	if expiry == 0 || time.Now().After(time.Unix(expiry, 0)) {
++		return "", "", ErrExpired
++	}
++	username = base62.EncodeToString(fmt.Appendf(nil, "%s|%s|%d|%s", apiKey, pID, expiry, turnUsernamePadFlag))
++	password, err = h.computePasswordWithPad(apiKey, pID, expiry, true)
++	if err != nil {
++		return "", "", err
++	}
++	return username, password, nil
++}
++
++// newTurnDownlinkPadTargetHandler returns the pion/turn per-allocation padding
++// resolver. It checks the MESSAGE-INTEGRITY-authenticated TURN username (never
++// SrcAddr, which behind a non-PROXY-protocol TLS edge is the proxy's bridge IP)
++// and logs only opaque participant metadata.
++func newTurnDownlinkPadTargetHandler(padBytes int32) turn.DownlinkPadTargetHandler {
++	return func(username, userID, _ string, _ net.Addr) int32 {
++		padded := padBytes > 0 && turnUsernameRequestsDownlinkPadding(username)
++		var target int32
++		if padded {
++			target = padBytes
++		}
++		logger.Infow(
++			"TURN allocation downlink padding",
++			"participantID", userID,
++			"downlinkPadding", padded,
++			"downlinkPadBytes", target,
++		)
++		return target
++	}
 +}
 diff --git a/pkg/service/turnpad_test.go b/pkg/service/turnpad_test.go
 new file mode 100644
-index 0000000..d3180e6
+index 0000000..1fdc85c
 --- /dev/null
 +++ b/pkg/service/turnpad_test.go
-@@ -0,0 +1,61 @@
+@@ -0,0 +1,652 @@
 +// Copyright 2026 inblock.io
 +//
 +// Licensed under the Apache License, Version 2.0 (the "License");
@@ -119,7 +354,29 @@ index 0000000..d3180e6
 +
 +package service
 +
-+import "testing"
++import (
++	"bytes"
++	"crypto/sha256"
++	"encoding/binary"
++	"fmt"
++	"net"
++	"sync"
++	"testing"
++	"time"
++
++	"github.com/jxskiss/base62"
++	"github.com/pion/stun/v3"
++	"github.com/pion/turn/v5"
++	"github.com/stretchr/testify/require"
++
++	"github.com/livekit/mediatransportutil/pkg/rtcconfig"
++	"github.com/livekit/protocol/livekit"
++	"github.com/livekit/protocol/logger"
++
++	"github.com/livekit/livekit-server/pkg/config"
++	"github.com/livekit/livekit-server/pkg/rtc/types/typesfakes"
++	sutils "github.com/livekit/livekit-server/pkg/utils"
++)
 +
 +func TestParseTurnDownlinkPadEnv(t *testing.T) {
 +	t.Setenv(turnDownlinkPadEnv, "")
@@ -161,6 +418,575 @@ index 0000000..d3180e6
 +			if _, err := parseTurnDownlinkPadEnv(); err == nil {
 +				t.Fatalf("parse %q unexpectedly succeeded", tc.val)
 +			}
++		})
++	}
++}
++
++func TestTurnDownlinkPadCredentialsAndAuth(t *testing.T) {
++	h := newTestTurnAuthHandler()
++	pID := livekit.ParticipantID("PA_pad_auth")
++	src := &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 1234}
++
++	// 1. Unpadded credentials stay in exact upstream 3-part format.
++	unpadUser, unpadPass, err := h.createTurnCredentials(turnTestAPIKey, pID, 300, false)
++	require.NoError(t, err)
++	require.False(t, turnUsernameRequestsDownlinkPadding(unpadUser))
++
++	apiKey, gotPID, unpadExpiry, err := h.ParseUsername(unpadUser)
++	require.NoError(t, err)
++	require.Equal(t, turnTestAPIKey, apiKey)
++	require.Equal(t, pID, gotPID)
++	require.Greater(t, unpadExpiry, time.Now().Unix())
++
++	expectedUnpadKey := turn.GenerateAuthKey(unpadUser, LivekitRealm, unpadPass)
++	for _, method := range []stun.Method{
++		stun.MethodAllocate,
++		stun.MethodRefresh,
++		stun.MethodCreatePermission,
++		stun.MethodChannelBind,
++		stun.MethodSend,
++	} {
++		userID, key, ok := h.HandleAuth(&turn.RequestAttributes{
++			Username: unpadUser,
++			Realm:    LivekitRealm,
++			SrcAddr:  src,
++			Method:   method,
++		})
++		require.True(t, ok, method)
++		require.Equal(t, string(pID), userID)
++		require.Equal(t, expectedUnpadKey, key)
++	}
++
++	// 2. Padded credentials use 4-part format (<apiKey>|<pID>|<expiry>|pad)
++	// and authenticate with the same participant userID (for quota).
++	padUser, padPass, err := h.createTurnCredentials(turnTestAPIKey, pID, 300, true)
++	require.NoError(t, err)
++	require.True(t, turnUsernameRequestsDownlinkPadding(padUser))
++
++	gotKey, gotPadPID, padExpiry, isPad, err := parseTurnUsernameParts(padUser)
++	require.NoError(t, err)
++	require.Equal(t, turnTestAPIKey, gotKey)
++	require.Equal(t, pID, gotPadPID)
++	require.True(t, isPad)
++	require.Greater(t, padExpiry, time.Now().Unix())
++
++	expectedPadKey := turn.GenerateAuthKey(padUser, LivekitRealm, padPass)
++	for _, method := range []stun.Method{
++		stun.MethodAllocate,
++		stun.MethodRefresh,
++		stun.MethodCreatePermission,
++		stun.MethodChannelBind,
++		stun.MethodSend,
++	} {
++		userID, key, ok := h.HandleAuth(&turn.RequestAttributes{
++			Username: padUser,
++			Realm:    LivekitRealm,
++			SrcAddr:  src,
++			Method:   method,
++		})
++		require.True(t, ok, method)
++		require.Equal(t, string(pID), userID)
++		require.Equal(t, expectedPadKey, key)
++	}
++
++	// 3. Expired 4-part credentials: Allocate rejected, non-Allocate allowed.
++	expiredAt := time.Now().Add(-time.Minute).Unix()
++	expiredPadUser := base62.EncodeToString(fmt.Appendf(nil, "%s|%s|%d|pad", turnTestAPIKey, pID, expiredAt))
++	expiredPadPass, err := h.computePasswordWithPad(turnTestAPIKey, pID, expiredAt, true)
++	require.NoError(t, err)
++	expectedExpiredPadKey := turn.GenerateAuthKey(expiredPadUser, LivekitRealm, expiredPadPass)
++
++	_, _, ok := h.HandleAuth(&turn.RequestAttributes{
++		Username: expiredPadUser,
++		Realm:    LivekitRealm,
++		SrcAddr:  src,
++		Method:   stun.MethodAllocate,
++	})
++	require.False(t, ok, "expired 4-part Allocate must be rejected")
++
++	for _, method := range []stun.Method{
++		stun.MethodRefresh,
++		stun.MethodCreatePermission,
++		stun.MethodChannelBind,
++		stun.MethodSend,
++	} {
++		userID, key, ok := h.HandleAuth(&turn.RequestAttributes{
++			Username: expiredPadUser,
++			Realm:    LivekitRealm,
++			SrcAddr:  src,
++			Method:   method,
++		})
++		require.True(t, ok, "expired 4-part %s must succeed", method)
++		require.Equal(t, string(pID), userID)
++		require.Equal(t, expectedExpiredPadKey, key)
++	}
++
++	// 4. Tamper resistance: stripping or appending |pad changes the derived key,
++	// so MESSAGE-INTEGRITY fails without the API secret.
++	strippedUser := base62.EncodeToString(fmt.Appendf(nil, "%s|%s|%d", turnTestAPIKey, pID, padExpiry))
++	_, serverKeyStripped, ok := h.HandleAuth(&turn.RequestAttributes{
++		Username: strippedUser,
++		Realm:    LivekitRealm,
++		SrcAddr:  src,
++		Method:   stun.MethodAllocate,
++	})
++	require.True(t, ok)
++	require.NotEqual(t, turn.GenerateAuthKey(strippedUser, LivekitRealm, padPass), serverKeyStripped,
++		"stripping |pad must not verify with padded password")
++
++	appendedUser := base62.EncodeToString(fmt.Appendf(nil, "%s|%s|%d|pad", turnTestAPIKey, pID, unpadExpiry))
++	_, serverKeyAppended, ok := h.HandleAuth(&turn.RequestAttributes{
++		Username: appendedUser,
++		Realm:    LivekitRealm,
++		SrcAddr:  src,
++		Method:   stun.MethodAllocate,
++	})
++	require.True(t, ok)
++	require.NotEqual(t, turn.GenerateAuthKey(appendedUser, LivekitRealm, unpadPass), serverKeyAppended,
++		"appending |pad must not verify with unpadded password")
++
++	// 5. Malformed part counts, bogus 4th part, zero/non-int expiry all rejected.
++	for name, raw := range map[string]string{
++		"two parts":         fmt.Sprintf("%s|%s", turnTestAPIKey, pID),
++		"bogus 4th part":    fmt.Sprintf("%s|%s|%d|bogus", turnTestAPIKey, pID, padExpiry),
++		"uppercase PAD":     fmt.Sprintf("%s|%s|%d|PAD", turnTestAPIKey, pID, padExpiry),
++		"empty 4th part":    fmt.Sprintf("%s|%s|%d|", turnTestAPIKey, pID, padExpiry),
++		"five parts":        fmt.Sprintf("%s|%s|%d|pad|extra", turnTestAPIKey, pID, padExpiry),
++		"zero expiry pad":   fmt.Sprintf("%s|%s|0|pad", turnTestAPIKey, pID),
++		"non-int expiry":    fmt.Sprintf("%s|%s|notanint|pad", turnTestAPIKey, pID),
++		"zero expiry unpad": fmt.Sprintf("%s|%s|0", turnTestAPIKey, pID),
++	} {
++		encoded := base62.EncodeToString([]byte(raw))
++		_, _, _, _, err := parseTurnUsernameParts(encoded)
++		require.Error(t, err, name)
++		require.False(t, turnUsernameRequestsDownlinkPadding(encoded), name)
++		_, _, ok := h.HandleAuth(&turn.RequestAttributes{
++			Username: encoded,
++			Realm:    LivekitRealm,
++			SrcAddr:  src,
++			Method:   stun.MethodAllocate,
++		})
++		require.False(t, ok, name)
++	}
++
++	// 6. DownlinkPadTargetHandler returns target only for 4-part |pad usernames.
++	handler := newTurnDownlinkPadTargetHandler(1300)
++	require.Equal(t, int32(1300), handler(padUser, string(pID), LivekitRealm, src))
++	require.Equal(t, int32(0), handler(unpadUser, string(pID), LivekitRealm, src))
++	require.Equal(t, int32(0), handler("not-valid", string(pID), LivekitRealm, src))
++	require.Equal(t, int32(0), newTurnDownlinkPadTargetHandler(0)(padUser, string(pID), LivekitRealm, src))
++}
++
++func TestTurnDownlinkPadRoomManagerJoinAndResume(t *testing.T) {
++	p, _, _ := newTestRelayPolicy(t, map[string]string{
++		"all.yaml": "name: all-clients\ndownlink_padding: false\nprefixes: [0.0.0.0/0, '::/0']\n",
++		"ae.yaml":  "name: ae-carriers\ndownlink_padding: true\nprefixes: [2.48.0.0/14]\n",
++	})
++
++	newRM := func(policy *RelayPolicy, padBytes int32) *RoomManager {
++		return &RoomManager{
++			config: &config.Config{
++				TURN: config.TURNConfig{
++					Enabled:    true,
++					Domain:     "turn.example.org",
++					TLSPort:    5349,
++					TTLSeconds: 300,
++				},
++			},
++			turnAuthHandler:      newTestTurnAuthHandler(),
++			relayPolicy:          policy,
++			turnDownlinkPadBytes: padBytes,
++			iceConfigCache:       sutils.NewIceConfigCache[iceConfigCacheKey](0),
++		}
++	}
++
++	newParticipant := func(id livekit.ParticipantID, addr string) *typesfakes.FakeLocalParticipant {
++		part := &typesfakes.FakeLocalParticipant{}
++		part.IDReturns(id)
++		part.IdentityReturns(livekit.ParticipantIdentity(id))
++		part.GetLoggerReturns(logger.GetLogger())
++		part.GetClientInfoReturns(&livekit.ClientInfo{Address: addr})
++		return part
++	}
++
++	findTURN := func(t *testing.T, servers []*livekit.ICEServer) *livekit.ICEServer {
++		t.Helper()
++		for _, s := range servers {
++			for _, u := range s.Urls {
++				if u == "turns:turn.example.org:443?transport=tcp" {
++					return s
++				}
++			}
++		}
++		t.Fatalf("no turns:443 ICEServer in %+v", servers)
++		return nil
++	}
++
++	t.Run("UAE join gets TURN/TLS with padded credentials", func(t *testing.T) {
++		r := newRM(p, 1300)
++		part := newParticipant("PA_uae_join", "2.48.0.1")
++		ic := r.getIceConfig("room", part, "")
++		require.Equal(t, livekit.ICECandidateType_ICT_TLS, ic.PreferenceSubscriber)
++
++		turnSrv := findTURN(t, r.iceServersForParticipant(turnTestAPIKey, part, true))
++		require.True(t, turnUsernameRequestsDownlinkPadding(turnSrv.Username))
++		userID, key, ok := r.turnAuthHandler.HandleAuth(&turn.RequestAttributes{
++			Username: turnSrv.Username,
++			Realm:    LivekitRealm,
++			Method:   stun.MethodAllocate,
++		})
++		require.True(t, ok)
++		require.Equal(t, "PA_uae_join", userID)
++		require.Equal(t, turn.GenerateAuthKey(turnSrv.Username, LivekitRealm, turnSrv.Credential), key)
++	})
++
++	t.Run("non-UAE join gets TURN/TLS with unpadded credentials", func(t *testing.T) {
++		r := newRM(p, 1300)
++		part := newParticipant("PA_de_join", "198.51.100.1")
++		ic := r.getIceConfig("room", part, "")
++		require.Equal(t, livekit.ICECandidateType_ICT_TLS, ic.PreferenceSubscriber)
++
++		turnSrv := findTURN(t, r.iceServersForParticipant(turnTestAPIKey, part, true))
++		require.False(t, turnUsernameRequestsDownlinkPadding(turnSrv.Username))
++		userID, key, ok := r.turnAuthHandler.HandleAuth(&turn.RequestAttributes{
++			Username: turnSrv.Username,
++			Realm:    LivekitRealm,
++			Method:   stun.MethodAllocate,
++		})
++		require.True(t, ok)
++		require.Equal(t, "PA_de_join", userID)
++		require.Equal(t, turn.GenerateAuthKey(turnSrv.Username, LivekitRealm, turnSrv.Credential), key)
++	})
++
++	t.Run("roam non-UAE to UAE flips to padded credentials on resume", func(t *testing.T) {
++		r := newRM(p, 1300)
++		part := newParticipant("PA_roam_in", "198.51.100.1")
++		ic := r.resumeIceConfig("room", part, "2.48.0.1")
++		require.Equal(t, livekit.ICECandidateType_ICT_TLS, ic.PreferenceSubscriber)
++
++		turnSrv := findTURN(t, r.iceServersForParticipantForAddr(turnTestAPIKey, part, true, "2.48.0.1"))
++		require.True(t, turnUsernameRequestsDownlinkPadding(turnSrv.Username))
++	})
++
++	t.Run("roam UAE to non-UAE flips to unpadded credentials on resume", func(t *testing.T) {
++		r := newRM(p, 1300)
++		part := newParticipant("PA_roam_out", "2.48.0.1")
++		ic := r.resumeIceConfig("room", part, "198.51.100.1")
++		require.Equal(t, livekit.ICECandidateType_ICT_TLS, ic.PreferenceSubscriber)
++
++		turnSrv := findTURN(t, r.iceServersForParticipantForAddr(turnTestAPIKey, part, true, "198.51.100.1"))
++		require.False(t, turnUsernameRequestsDownlinkPadding(turnSrv.Username))
++	})
++
++	t.Run("pad env unset disables padding for UAE while keeping TURN/TLS", func(t *testing.T) {
++		r := newRM(p, 0)
++		part := newParticipant("PA_uae_off", "2.48.0.1")
++		ic := r.getIceConfig("room", part, "")
++		require.Equal(t, livekit.ICECandidateType_ICT_TLS, ic.PreferenceSubscriber)
++
++		turnSrv := findTURN(t, r.iceServersForParticipant(turnTestAPIKey, part, true))
++		require.False(t, turnUsernameRequestsDownlinkPadding(turnSrv.Username))
++	})
++
++	t.Run("nil relayPolicy fails safe to unpadded even with pad bytes set", func(t *testing.T) {
++		r := newRM(nil, 1300)
++		part := newParticipant("PA_nil_policy", "2.48.0.1")
++
++		turnSrv := findTURN(t, r.iceServersForParticipant(turnTestAPIKey, part, true))
++		require.False(t, turnUsernameRequestsDownlinkPadding(turnSrv.Username))
++	})
++}
++
++type turnPadWireRecorder struct {
++	net.PacketConn
++
++	mu           sync.Mutex
++	frames       [][]byte
++	channelBound chan struct{}
++	boundOnce    sync.Once
++}
++
++func newTurnPadWireRecorder(inner net.PacketConn) *turnPadWireRecorder {
++	return &turnPadWireRecorder{
++		PacketConn:   inner,
++		channelBound: make(chan struct{}),
++	}
++}
++
++func (r *turnPadWireRecorder) ReadFrom(p []byte) (int, net.Addr, error) {
++	n, addr, err := r.PacketConn.ReadFrom(p)
++	if err == nil && n > 0 {
++		frame := append([]byte(nil), p[:n]...)
++		r.mu.Lock()
++		r.frames = append(r.frames, frame)
++		r.mu.Unlock()
++
++		if stun.IsMessage(frame) {
++			msg := &stun.Message{Raw: frame}
++			if msg.Decode() == nil && msg.Type == stun.NewType(stun.MethodChannelBind, stun.ClassSuccessResponse) {
++				r.boundOnce.Do(func() { close(r.channelBound) })
++			}
++		}
++	}
++	return n, addr, err
++}
++
++func (r *turnPadWireRecorder) snapshotFrames() [][]byte {
++	r.mu.Lock()
++	defer r.mu.Unlock()
++	out := make([][]byte, len(r.frames))
++	copy(out, r.frames)
++	return out
++}
++
++func TestTurnDownlinkPadEndToEndMixedAllocations(t *testing.T) {
++	t.Setenv(turnDownlinkPadEnv, "1300")
++
++	mediaPeer := listenUDP(t)
++	mediaPort := mediaPeer.LocalAddr().(*net.UDPAddr).Port
++
++	ln, err := net.Listen("tcp4", "127.0.0.1:0")
++	require.NoError(t, err)
++	turnAddr := ln.Addr().String()
++	turnPort := ln.Addr().(*net.TCPAddr).Port
++	require.NoError(t, ln.Close())
++
++	conf := &config.Config{
++		RTC: config.RTCConfig{RTCConfig: rtcconfig.RTCConfig{
++			NodeIP:  rtcconfig.NodeIP{V4: "127.0.0.1"},
++			UDPPort: rtcconfig.PortRange{Start: mediaPort},
++		}},
++		TURN: config.TURNConfig{
++			Enabled:                     true,
++			Domain:                      "turn.example.com",
++			TLSPort:                     turnPort,
++			ExternalTLS:                 true,
++			TTLSeconds:                  300,
++			BindAddresses:               []string{"127.0.0.1"},
++			RelayPortRangeStart:         40000,
++			RelayPortRangeEnd:           40200,
++			PerUserRelayAllocationLimit: 4,
++			AllowRestrictedPeerCIDRs:    []string{"127.0.0.0/8"},
++		},
++	}
++
++	h := newTestTurnAuthHandler()
++	srv, err := NewTurnServer(conf, h.HandleAuth, false)
++	require.NoError(t, err)
++	t.Cleanup(func() { _ = srv.Close() })
++
++	policy, _, _ := newTestRelayPolicy(t, map[string]string{
++		"all.yaml": "name: all-clients\ndownlink_padding: false\nprefixes: [0.0.0.0/0, '::/0']\n",
++		"ae.yaml":  "name: ae-carriers\ndownlink_padding: true\nprefixes: [2.48.0.0/14]\n",
++	})
++	rm := &RoomManager{
++		config:               conf,
++		turnAuthHandler:      h,
++		relayPolicy:          policy,
++		turnDownlinkPadBytes: 1300,
++		iceConfigCache:       sutils.NewIceConfigCache[iceConfigCacheKey](0),
++	}
++
++	mintFor := func(id livekit.ParticipantID, addr string) (string, string) {
++		part := &typesfakes.FakeLocalParticipant{}
++		part.IDReturns(id)
++		part.IdentityReturns(livekit.ParticipantIdentity(id))
++		part.GetLoggerReturns(logger.GetLogger())
++		part.GetClientInfoReturns(&livekit.ClientInfo{Address: addr})
++		for _, s := range rm.iceServersForParticipant(turnTestAPIKey, part, true) {
++			if s.Username != "" {
++				return s.Username, s.Credential
++			}
++		}
++		t.Fatalf("no TURN credentials minted for %s", id)
++		return "", ""
++	}
++
++	uaeUser, uaePass := mintFor("PA_uae_e2e", "2.48.0.1")
++	deUser, dePass := mintFor("PA_de_e2e", "198.51.100.1")
++
++	dialAndAllocate := func(username, password string) (net.PacketConn, *turnPadWireRecorder) {
++		t.Helper()
++		tcpConn, err := net.Dial("tcp4", turnAddr)
++		require.NoError(t, err)
++		t.Cleanup(func() { _ = tcpConn.Close() })
++
++		rec := newTurnPadWireRecorder(turn.NewSTUNConn(tcpConn))
++		client, err := turn.NewClient(&turn.ClientConfig{
++			STUNServerAddr: turnAddr,
++			TURNServerAddr: turnAddr,
++			Username:       username,
++			Password:       password,
++			Realm:          LivekitRealm,
++			Conn:           rec,
++		})
++		require.NoError(t, err)
++		t.Cleanup(client.Close)
++		require.NoError(t, client.Listen())
++
++		relay, err := client.Allocate()
++		require.NoError(t, err)
++		t.Cleanup(func() { _ = relay.Close() })
++		return relay, rec
++	}
++
++	// Concurrent UAE + Germany allocations sharing 127.0.0.1 SrcAddr.
++	uaeRelay, uaeWire := dialAndAllocate(uaeUser, uaePass)
++	deRelay, deWire := dialAndAllocate(deUser, dePass)
++
++	// Both clients open permissions and bind channels to mediaPeer.
++	_, err = uaeRelay.WriteTo([]byte("uae-hello"), mediaPeer.LocalAddr())
++	require.NoError(t, err)
++	_, err = deRelay.WriteTo([]byte("de-hello"), mediaPeer.LocalAddr())
++	require.NoError(t, err)
++
++	drain := make([]byte, 256)
++	for range 2 {
++		require.NoError(t, mediaPeer.SetReadDeadline(time.Now().Add(2*time.Second)))
++		_, _, err = mediaPeer.ReadFrom(drain)
++		require.NoError(t, err)
++	}
++	for name, ch := range map[string]<-chan struct{}{
++		"uae": uaeWire.channelBound,
++		"de":  deWire.channelBound,
++	} {
++		select {
++		case <-ch:
++		case <-time.After(3 * time.Second):
++			t.Fatalf("timed out waiting for %s ChannelBind", name)
++		}
++	}
++
++	// mediaPeer sends 160-byte audio-like frames to both allocations.
++	uaePayload := bytes.Repeat([]byte{0xA5}, 160)
++	dePayload := bytes.Repeat([]byte{0x5A}, 160)
++	_, err = mediaPeer.WriteTo(uaePayload, uaeRelay.LocalAddr())
++	require.NoError(t, err)
++	_, err = mediaPeer.WriteTo(dePayload, deRelay.LocalAddr())
++	require.NoError(t, err)
++
++	buf := make([]byte, 2048)
++	require.NoError(t, uaeRelay.SetReadDeadline(time.Now().Add(2*time.Second)))
++	n, _, err := uaeRelay.ReadFrom(buf)
++	require.NoError(t, err)
++	require.Equal(t, uaePayload, buf[:n])
++
++	require.NoError(t, deRelay.SetReadDeadline(time.Now().Add(2*time.Second)))
++	n, _, err = deRelay.ReadFrom(buf)
++	require.NoError(t, err)
++	require.Equal(t, dePayload, buf[:n])
++
++	// Assert UAE wire received [1297, 1300] padded STUN Data indication with 0x8070.
++	var sawUAEPadded bool
++	for _, frame := range uaeWire.snapshotFrames() {
++		if !stun.IsMessage(frame) {
++			continue
++		}
++		msg := &stun.Message{Raw: frame}
++		if msg.Decode() != nil || msg.Type != stun.NewType(stun.MethodData, stun.ClassIndication) {
++			continue
++		}
++		require.GreaterOrEqual(t, len(frame), 1297)
++		require.LessOrEqual(t, len(frame), 1300)
++		dataAttr, err := msg.Get(stun.AttrData)
++		require.NoError(t, err)
++		require.Equal(t, uaePayload, dataAttr)
++		require.Equal(t, stun.AttrType(0x8070), msg.Attributes[len(msg.Attributes)-1].Type)
++		require.Equal(t, len(frame), int(binary.BigEndian.Uint16(frame[2:4]))+20)
++		sawUAEPadded = true
++	}
++	require.True(t, sawUAEPadded, "expected padded STUN Data indication on UAE connection")
++
++	// Assert Germany wire received exact unpadded ChannelData (4 + len(dePayload)).
++	var sawDEChannelData bool
++	for _, frame := range deWire.snapshotFrames() {
++		if stun.IsMessage(frame) {
++			msg := &stun.Message{Raw: frame}
++			if msg.Decode() == nil && msg.Type == stun.NewType(stun.MethodData, stun.ClassIndication) {
++				t.Fatalf("Germany connection received unexpected STUN Data indication (len=%d)", len(frame))
++			}
++			continue
++		}
++		require.Len(t, frame, 4+len(dePayload))
++		chNum := binary.BigEndian.Uint16(frame[0:2])
++		require.GreaterOrEqual(t, chNum, uint16(0x4000))
++		require.LessOrEqual(t, chNum, uint16(0x7FFF))
++		dataLen := int(binary.BigEndian.Uint16(frame[2:4]))
++		require.Equal(t, len(dePayload), dataLen)
++		require.Equal(t, dePayload, frame[4:4+dataLen])
++		sawDEChannelData = true
++	}
++	require.True(t, sawDEChannelData, "expected unpadded ChannelData on Germany connection")
++
++	// turn-probe.py / turnprobe 3-part credential allocates, exchanges unpadded
++	// traffic, and releases cleanly.
++	probeExpiry := time.Now().Add(300 * time.Second).Unix()
++	probeUser := base62.EncodeToString([]byte(fmt.Sprintf("%s|%s|%d", turnTestAPIKey, "turnprobe-e2e", probeExpiry)))
++	probeSum := sha256.Sum256([]byte(fmt.Sprintf("%s|%s|%d", turnTestAPISecret, "turnprobe-e2e", probeExpiry)))
++	probePass := base62.EncodeToString(probeSum[:])
++
++	probeRelay, probeWire := dialAndAllocate(probeUser, probePass)
++	_, err = probeRelay.WriteTo([]byte("probe-hi"), mediaPeer.LocalAddr())
++	require.NoError(t, err)
++	require.NoError(t, mediaPeer.SetReadDeadline(time.Now().Add(2*time.Second)))
++	_, _, err = mediaPeer.ReadFrom(drain)
++	require.NoError(t, err)
++	select {
++	case <-probeWire.channelBound:
++	case <-time.After(3 * time.Second):
++		t.Fatal("timed out waiting for probe ChannelBind")
++	}
++	probePayload := bytes.Repeat([]byte{0x77}, 160)
++	_, err = mediaPeer.WriteTo(probePayload, probeRelay.LocalAddr())
++	require.NoError(t, err)
++	require.NoError(t, probeRelay.SetReadDeadline(time.Now().Add(2*time.Second)))
++	n, _, err = probeRelay.ReadFrom(buf)
++	require.NoError(t, err)
++	require.Equal(t, probePayload, buf[:n])
++	for _, frame := range probeWire.snapshotFrames() {
++		if stun.IsMessage(frame) {
++			msg := &stun.Message{Raw: frame}
++			if msg.Decode() == nil && msg.Type == stun.NewType(stun.MethodData, stun.ClassIndication) {
++				t.Fatalf("turn-probe 3-part allocation must not receive padded Data indication")
++			}
++		}
++	}
++	require.NoError(t, probeRelay.Close())
++
++	// Tampered credentials must fail Allocate:
++	// (a) UAE password paired with stripped 3-part username
++	// (b) DE password paired with forged 4-part |pad username
++	_, _, uaeExp, _, err := parseTurnUsernameParts(uaeUser)
++	require.NoError(t, err)
++	strippedUAEUser := base62.EncodeToString(fmt.Appendf(nil, "%s|%s|%d", turnTestAPIKey, "PA_uae_e2e", uaeExp))
++
++	_, _, deExp, _, err := parseTurnUsernameParts(deUser)
++	require.NoError(t, err)
++	forgedDEUser := base62.EncodeToString(fmt.Appendf(nil, "%s|%s|%d|pad", turnTestAPIKey, "PA_de_e2e", deExp))
++
++	for name, tc := range map[string]struct{ user, pass string }{
++		"stripped |pad with padded password": {strippedUAEUser, uaePass},
++		"appended |pad with unpadded pass":   {forgedDEUser, dePass},
++	} {
++		t.Run(name, func(t *testing.T) {
++			tcpConn, err := net.Dial("tcp4", turnAddr)
++			require.NoError(t, err)
++			defer tcpConn.Close()
++
++			client, err := turn.NewClient(&turn.ClientConfig{
++				STUNServerAddr: turnAddr,
++				TURNServerAddr: turnAddr,
++				Username:       tc.user,
++				Password:       tc.pass,
++				Realm:          LivekitRealm,
++				Conn:           turn.NewSTUNConn(tcpConn),
++			})
++			require.NoError(t, err)
++			defer client.Close()
++			require.NoError(t, client.Listen())
++
++			_, err = client.Allocate()
++			require.Error(t, err, "tampered credentials must fail Allocate")
 +		})
 +	}
 +}

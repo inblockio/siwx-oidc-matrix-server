@@ -360,14 +360,16 @@ applied with `git apply`, their tests run in the build); the image is published 
 
 1. [`0001-relay-policy.patch`](patches/livekit/0001-relay-policy.patch): clients whose
    address is in a range of `config/relay-policy/*.yaml` get relay-only ICE over
-   TURN/TLS on :443 from the start of a call, for networks that filter UDP media.
+   TURN/TLS on :443 from the start of a call, and policies may opt into
+   `downlink_padding: true` (evaluated across all matching policies without shadowing).
    POLICY.
 
 2. [`0002-turn-downlink-padding.patch`](patches/livekit/0002-turn-downlink-padding.patch):
-   `LIVEKIT_TURN_DOWNLINK_PAD_BYTES` sets the fixed size that server-to-client TURN
-   media messages are padded up to, so a relayed call's message sizes do not reveal
-   real-time media. The behaviour lives in the patched pion/turn module (below).
-   POLICY.
+   `LIVEKIT_TURN_DOWNLINK_PAD_BYTES` sets the fixed downlink pad size applied per
+   allocation only for callers matching a relay policy with `downlink_padding: true`
+   (UAE carriers), bound cryptographically via 4-part `|pad` TURN credentials while
+   non-UAE callers stay on TURN/TLS :443 with unpadded ChannelData. The wire-level
+   behaviour lives in the patched pion/turn module (below). POLICY.
 
 3. [`0003-turn-relay-local-delivery.patch`](patches/livekit/0003-turn-relay-local-delivery.patch):
    a relayed write to this host's own mapped address on an RTC media port is
@@ -381,9 +383,10 @@ applied with `git apply`, their tests run in the build); the image is published 
 patches and builds the server against the patched copy.
 
 1. [`0001-downlink-padding.patch`](patches/pion-turn/0001-downlink-padding.patch):
-   relayed server-to-client media is sent as a STUN Data indication padded to a fixed
-   size (an ignored comprehension-optional attribute), never as size-revealing
-   ChannelData. POLICY.
+   per-allocation fixed-size downlink padding resolved at `Allocate` via
+   `DownlinkPadTargetHandler` (padded STUN Data indication with comprehension-optional
+   attribute `0x8070` for padded allocations, upstream ChannelData for unpadded ones,
+   with RFC 5766 s. 10.3 permission checks enforced on both). POLICY.
 
 Element Web also carries runtime deltas that are not `.patch` files: nginx caching
 and security headers, the service-worker boot shim, a per-build `sw.js` stamp, the
