@@ -142,11 +142,14 @@ pay padding overhead on every audio packet. POLICY.
 **Evidence.** `pkg/service/turnpad.go`, `pkg/service/turn.go` (`NewTurnServer`,
 `TURNAuthHandler.HandleAuth`), `pkg/service/roommanager.go` (`NewLocalRoomManager`,
 `StartSession` resume branch, `shouldPadParticipantDownlink`,
-`iceServersForParticipantForAddr`). Tests: `pkg/service/turnpad_test.go`
+`iceServersForParticipantForAddr`, `relayPolicyIceConfig` effective
+`downlinkPadding` log). Tests: `pkg/service/turnpad_test.go`
 (`TestParseTurnDownlinkPadEnv`; `TestTurnDownlinkPadCredentialsAndAuth` covering 3-part
 compat, 4-part auth, quota `userID`, expired Allocate vs non-Allocate, tamper resistance,
 and malformed usernames; `TestTurnDownlinkPadRoomManagerJoinAndResume` covering UAE and
 non-UAE joins, non-UAE↔UAE roaming on resume, env-unset disable, and nil-policy fail-safe;
+`TestTurnDownlinkPadRelayPolicyMatchLog` verifying `relayPolicyIceConfig` logs effective
+`downlinkPadding` gated on `turnDownlinkPadBytes > 0`;
 and `TestTurnDownlinkPadEndToEndMixedAllocations` running a real `NewTurnServer` over
 loopback TCP with concurrent UAE padded, Germany unpadded, `turnprobe` 3-part, and
 tampered clients sharing `127.0.0.1`), run by the Dockerfile (`TestTurnDownlinkPad*`,

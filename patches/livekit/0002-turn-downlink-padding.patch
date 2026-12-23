@@ -1,5 +1,5 @@
 diff --git a/pkg/service/roommanager.go b/pkg/service/roommanager.go
-index aa6fe1c..f772b32 100644
+index aa6fe1c..8a6af8d 100644
 --- a/pkg/service/roommanager.go
 +++ b/pkg/service/roommanager.go
 @@ -99,8 +99,9 @@ type RoomManager struct {
@@ -92,6 +92,15 @@ index aa6fe1c..f772b32 100644
  			if err != nil {
  				participant.GetLogger().Warnw("could not create turn password", err)
  				hasSTUN = false
+@@ -1242,7 +1272,7 @@ func (r *RoomManager) relayPolicyIceConfig(participant types.LocalParticipant, a
+ 		"relay policy matched",
+ 		"policy", match.Policy,
+ 		"policies", match.Policies,
+-		"downlinkPadding", match.DownlinkPadding,
++		"downlinkPadding", match.DownlinkPadding && r.turnDownlinkPadBytes > 0,
+ 	)
+ 	return &livekit.ICEConfig{
+ 		PreferenceSubscriber: livekit.ICECandidateType_ICT_TLS,
 diff --git a/pkg/service/turn.go b/pkg/service/turn.go
 index 99c0e41..f661d2d 100644
 --- a/pkg/service/turn.go
@@ -334,10 +343,10 @@ index 0000000..085abe3
 +}
 diff --git a/pkg/service/turnpad_test.go b/pkg/service/turnpad_test.go
 new file mode 100644
-index 0000000..1fdc85c
+index 0000000..f0f591c
 --- /dev/null
 +++ b/pkg/service/turnpad_test.go
-@@ -0,0 +1,652 @@
+@@ -0,0 +1,767 @@
 +// Copyright 2026 inblock.io
 +//
 +// Licensed under the Apache License, Version 2.0 (the "License");
@@ -695,6 +704,121 @@ index 0000000..1fdc85c
 +		turnSrv := findTURN(t, r.iceServersForParticipant(turnTestAPIKey, part, true))
 +		require.False(t, turnUsernameRequestsDownlinkPadding(turnSrv.Username))
 +	})
++}
++
++type turnPadLogRecord struct {
++	msg    string
++	fields map[string]any
++}
++
++type turnPadCaptureLogger struct {
++	logger.Logger
++	mu      sync.Mutex
++	records []turnPadLogRecord
++}
++
++func newTurnPadCaptureLogger() *turnPadCaptureLogger {
++	return &turnPadCaptureLogger{Logger: logger.GetLogger()}
++}
++
++func (l *turnPadCaptureLogger) Infow(msg string, keysAndValues ...any) {
++	fields := make(map[string]any, len(keysAndValues)/2)
++	for i := 0; i+1 < len(keysAndValues); i += 2 {
++		if k, ok := keysAndValues[i].(string); ok {
++			fields[k] = keysAndValues[i+1]
++		}
++	}
++	l.mu.Lock()
++	l.records = append(l.records, turnPadLogRecord{msg: msg, fields: fields})
++	l.mu.Unlock()
++	l.Logger.Infow(msg, keysAndValues...)
++}
++
++func (l *turnPadCaptureLogger) snapshot() []turnPadLogRecord {
++	l.mu.Lock()
++	defer l.mu.Unlock()
++	out := make([]turnPadLogRecord, len(l.records))
++	copy(out, l.records)
++	return out
++}
++
++func TestTurnDownlinkPadRelayPolicyMatchLog(t *testing.T) {
++	p, _, _ := newTestRelayPolicy(t, map[string]string{
++		"all.yaml": "name: all-clients\ndownlink_padding: false\nprefixes: [0.0.0.0/0, '::/0']\n",
++		"ae.yaml":  "name: ae-carriers\ndownlink_padding: true\nprefixes: [2.48.0.0/14]\n",
++	})
++
++	for _, tc := range []struct {
++		name          string
++		padBytes      int32
++		joinAddr      string
++		overrideAddr  string
++		wantPadLogged bool
++		wantPolicies  []string
++	}{
++		{
++			name:          "UAE IP with padBytes unset logs downlinkPadding false",
++			padBytes:      0,
++			joinAddr:      "2.48.0.1",
++			wantPadLogged: false,
++			wantPolicies:  []string{"ae-carriers", "all-clients"},
++		},
++		{
++			name:          "UAE IP with padBytes 1300 logs downlinkPadding true",
++			padBytes:      1300,
++			joinAddr:      "2.48.0.1",
++			wantPadLogged: true,
++			wantPolicies:  []string{"ae-carriers", "all-clients"},
++		},
++		{
++			name:          "non-UAE IP with padBytes 1300 logs downlinkPadding false",
++			padBytes:      1300,
++			joinAddr:      "198.51.100.1",
++			wantPadLogged: false,
++			wantPolicies:  []string{"all-clients"},
++		},
++		{
++			name:          "resume onto UAE IP with padBytes unset logs downlinkPadding false",
++			padBytes:      0,
++			joinAddr:      "198.51.100.1",
++			overrideAddr:  "2.48.0.1",
++			wantPadLogged: false,
++			wantPolicies:  []string{"ae-carriers", "all-clients"},
++		},
++		{
++			name:          "resume onto UAE IP with padBytes 1300 logs downlinkPadding true",
++			padBytes:      1300,
++			joinAddr:      "198.51.100.1",
++			overrideAddr:  "2.48.0.1",
++			wantPadLogged: true,
++			wantPolicies:  []string{"ae-carriers", "all-clients"},
++		},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			r := &RoomManager{
++				relayPolicy:          p,
++				turnDownlinkPadBytes: tc.padBytes,
++				iceConfigCache:       sutils.NewIceConfigCache[iceConfigCacheKey](0),
++			}
++			capLog := newTurnPadCaptureLogger()
++			part := &typesfakes.FakeLocalParticipant{}
++			part.IDReturns("PA_log_test")
++			part.IdentityReturns("PA_log_test")
++			part.GetLoggerReturns(capLog)
++			part.GetClientInfoReturns(&livekit.ClientInfo{Address: tc.joinAddr})
++
++			ic, matched := r.relayPolicyIceConfig(part, tc.overrideAddr)
++			require.True(t, matched)
++			require.Equal(t, livekit.ICECandidateType_ICT_TLS, ic.PreferenceSubscriber)
++			require.Equal(t, livekit.ICECandidateType_ICT_TLS, ic.PreferencePublisher)
++
++			recs := capLog.snapshot()
++			require.Len(t, recs, 1)
++			require.Equal(t, "relay policy matched", recs[0].msg)
++			require.Equal(t, tc.wantPadLogged, recs[0].fields["downlinkPadding"])
++			require.Equal(t, tc.wantPolicies, recs[0].fields["policies"])
++		})
++	}
 +}
 +
 +type turnPadWireRecorder struct {

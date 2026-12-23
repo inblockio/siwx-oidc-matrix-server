@@ -136,10 +136,13 @@ by IP range: the relay policy in
 direct-ICE or plain-TURN ports (7881/tcp and 3478/udp are closed), but the UDP
 media range stays published: a client's relayed checks hairpin through it to the
 SFU's advertised candidate, and the local-delivery patch that would remove that
-need is not yet qualified. The same image pads the server-to-client TURN media
-messages to a fixed size (`LIVEKIT_TURN_DOWNLINK_PAD_BYTES`, see
-`patches/pion-turn/README.md`), so a relayed call's message sizes do not name it
-as real-time media.
+need is not yet qualified. When `LIVEKIT_TURN_DOWNLINK_PAD_BYTES` is set (see
+`patches/livekit/README.md` and `patches/pion-turn/README.md`), the same image
+pads server-to-client TURN media messages to a fixed size only for callers
+matching a relay policy with `downlink_padding: true` (such as
+`config/relay-policy/ae-carriers.yaml`), so those relayed calls' message sizes do
+not name them as real-time media; callers matching only `all.yaml`
+(`downlink_padding: false`) stay on TURN/TLS `:443` with unpadded `ChannelData`.
 
 ## Services
 
