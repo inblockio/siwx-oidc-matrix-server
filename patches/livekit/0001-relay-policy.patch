@@ -1,9 +1,9 @@
 diff --git a/pkg/service/relaypolicy.go b/pkg/service/relaypolicy.go
 new file mode 100644
-index 0000000..82c41eb
+index 0000000..2960458
 --- /dev/null
 +++ b/pkg/service/relaypolicy.go
-@@ -0,0 +1,293 @@
+@@ -0,0 +1,364 @@
 +// Copyright 2026 inblock.io
 +//
 +// Licensed under the Apache License, Version 2.0 (the "License");
@@ -43,12 +43,15 @@ index 0000000..82c41eb
 +
 +// The relay policy makes clients that connect from configured IP ranges use
 +// relay-only ICE over TURN/TLS from the first second, instead of only after an
-+// ICE failure. It exists for networks that filter UDP media (VoIP blocking).
-+// The ranges live in a directory of YAML files, one file per policy:
++// ICE failure. It exists for networks that filter UDP media (VoIP blocking) and
++// for default TURN/TLS privacy. Policies may also opt into fixed-size TURN
++// downlink padding (downlink_padding: true) when LIVEKIT_TURN_DOWNLINK_PAD_BYTES
++// is set. The ranges live in a directory of YAML files, one file per policy:
 +//
 +//	name: ae-carriers          # required, unique across files
 +//	description: ...           # free text
 +//	asns: [5384]               # input for the refresh tool, not matched here
++//	downlink_padding: true     # optional, defaults to false
 +//	manual_prefixes: []        # hand-maintained CIDRs
 +//	prefixes: [2.48.0.0/14]    # generated CIDRs
 +//
@@ -58,17 +61,44 @@ index 0000000..82c41eb
 +	relayPolicyRecheckInterval = 30 * time.Second
 +)
 +
++type strictYAMLBool bool
++
++func (b *strictYAMLBool) UnmarshalYAML(value *yaml.Node) error {
++	if value.Kind != yaml.ScalarNode || value.Tag != "!!bool" {
++		return fmt.Errorf("downlink_padding must be a boolean (true or false), got %q", value.Value)
++	}
++	var v bool
++	if err := value.Decode(&v); err != nil {
++		return err
++	}
++	*b = strictYAMLBool(v)
++	return nil
++}
++
 +type relayPolicyFile struct {
-+	Name           string   `yaml:"name"`
-+	Description    string   `yaml:"description"`
-+	ASNs           []uint32 `yaml:"asns"`
-+	ManualPrefixes []string `yaml:"manual_prefixes"`
-+	Prefixes       []string `yaml:"prefixes"`
++	Name            string         `yaml:"name"`
++	Description     string         `yaml:"description"`
++	ASNs            []uint32       `yaml:"asns"`
++	DownlinkPadding strictYAMLBool `yaml:"downlink_padding"`
++	ManualPrefixes  []string       `yaml:"manual_prefixes"`
++	Prefixes        []string       `yaml:"prefixes"`
 +}
 +
 +type relayPolicyEntry struct {
-+	name     string
-+	prefixes []netip.Prefix
++	name            string
++	downlinkPadding bool
++	prefixes        []netip.Prefix
++}
++
++// RelayPolicyMatch is the combined result of evaluating every loaded relay
++// policy against a client address. All matching policies are evaluated (never
++// short-circuited) so a broad policy such as all.yaml cannot shadow a narrower
++// policy's downlink_padding flag regardless of filename sort order.
++type RelayPolicyMatch struct {
++	Matched         bool
++	Policy          string
++	Policies        []string
++	DownlinkPadding bool
 +}
 +
 +// relayPolicySnapshot is immutable once stored.
@@ -133,27 +163,64 @@ index 0000000..82c41eb
 +	return p, nil
 +}
 +
-+// Match reports the name of the first policy whose ranges contain addr, the
++// MatchPolicy evaluates every loaded policy whose ranges contain addr, the
 +// client address as GetClientIP returns it (an X-Forwarded-For list counts by
-+// its first element). A nil policy matches nothing.
-+func (p *RelayPolicy) Match(addr string) (string, bool) {
++// its first element). DownlinkPadding is true if any matching policy enables
++// downlink_padding. A nil policy matches nothing.
++func (p *RelayPolicy) MatchPolicy(addr string) RelayPolicyMatch {
 +	if p == nil {
-+		return "", false
++		return RelayPolicyMatch{}
 +	}
 +	p.maybeReload()
 +
 +	ip, ok := parseRelayPolicyAddr(addr)
 +	if !ok {
-+		return "", false
++		return RelayPolicyMatch{}
 +	}
++	var match RelayPolicyMatch
 +	for _, entry := range p.snapshot.Load().entries {
 +		for _, prefix := range entry.prefixes {
 +			if prefix.Contains(ip) {
-+				return entry.name, true
++				match.Matched = true
++				match.Policies = append(match.Policies, entry.name)
++				if entry.downlinkPadding {
++					match.DownlinkPadding = true
++				}
++				break
 +			}
 +		}
 +	}
-+	return "", false
++	if len(match.Policies) > 0 {
++		match.Policy = match.Policies[0]
++	}
++	return match
++}
++
++// Match reports the name of the first policy whose ranges contain addr, the
++// client address as GetClientIP returns it (an X-Forwarded-For list counts by
++// its first element). A nil policy matches nothing.
++func (p *RelayPolicy) Match(addr string) (string, bool) {
++	m := p.MatchPolicy(addr)
++	return m.Policy, m.Matched
++}
++
++// PaddedPolicyNames returns the names of currently loaded policies that enable
++// downlink_padding. A nil policy returns nil.
++func (p *RelayPolicy) PaddedPolicyNames() []string {
++	if p == nil {
++		return nil
++	}
++	snapshot := p.snapshot.Load()
++	if snapshot == nil {
++		return nil
++	}
++	var names []string
++	for _, entry := range snapshot.entries {
++		if entry.downlinkPadding {
++			names = append(names, entry.name)
++		}
++	}
++	return names
 +}
 +
 +// maybeReload re-reads the directory when its file set or file contents
@@ -256,7 +323,7 @@ index 0000000..82c41eb
 +	if name == "" {
 +		return relayPolicyEntry{}, errors.New("missing name")
 +	}
-+	entry := relayPolicyEntry{name: name}
++	entry := relayPolicyEntry{name: name, downlinkPadding: bool(pf.DownlinkPadding)}
 +	for _, s := range append(append([]string{}, pf.Prefixes...), pf.ManualPrefixes...) {
 +		prefix, err := netip.ParsePrefix(strings.TrimSpace(s))
 +		if err != nil {
@@ -286,23 +353,27 @@ index 0000000..82c41eb
 +
 +func logRelayPolicy(msg, dir string, snapshot *relayPolicySnapshot) {
 +	names := make([]string, 0, len(snapshot.entries))
++	padded := make([]string, 0)
 +	count := 0
 +	for _, entry := range snapshot.entries {
 +		names = append(names, entry.name)
++		if entry.downlinkPadding {
++			padded = append(padded, entry.name)
++		}
 +		count += len(entry.prefixes)
 +	}
 +	if len(names) == 0 {
 +		logger.Warnw(msg+": directory holds no policy", nil, "dir", dir)
 +		return
 +	}
-+	logger.Infow(msg, "dir", dir, "policies", names, "prefixes", count)
++	logger.Infow(msg, "dir", dir, "policies", names, "padded_policies", padded, "prefixes", count)
 +}
 diff --git a/pkg/service/relaypolicy_test.go b/pkg/service/relaypolicy_test.go
 new file mode 100644
-index 0000000..ba3e462
+index 0000000..d0027b9
 --- /dev/null
 +++ b/pkg/service/relaypolicy_test.go
-@@ -0,0 +1,293 @@
+@@ -0,0 +1,417 @@
 +// Copyright 2026 inblock.io
 +//
 +// Licensed under the Apache License, Version 2.0 (the "License");
@@ -400,6 +471,103 @@ index 0000000..ba3e462
 +	var p *RelayPolicy
 +	_, ok := p.Match("192.0.2.17")
 +	require.False(t, ok)
++	require.Equal(t, RelayPolicyMatch{}, p.MatchPolicy("192.0.2.17"))
++	require.Empty(t, p.PaddedPolicyNames())
++}
++
++func TestRelayPolicyDownlinkPaddingAndMultiPolicy(t *testing.T) {
++	const allYAML = `name: all-clients
++description: catch-all
++asns: []
++downlink_padding: false
++manual_prefixes: []
++prefixes:
++  - 0.0.0.0/0
++  - ::/0
++`
++	const aeYAML = `name: ae-carriers
++description: UAE carriers
++asns: [5384]
++downlink_padding: true
++manual_prefixes:
++  - 2.48.0.0/16
++prefixes:
++  - 2.48.0.0/14
++`
++	const omittedYAML = `name: omitted-pad
++description: omits downlink_padding
++asns: []
++prefixes:
++  - 203.0.113.0/24
++`
++
++	// Both filename sort orders must behave identically: all.yaml must never
++	// shadow ae-carriers.yaml's downlink_padding: true.
++	for _, tc := range []struct {
++		name         string
++		files        map[string]string
++		wantUAEOrder []string
++	}{
++		{
++			name:         "all sorts before ae",
++			files:        map[string]string{"00-all.yaml": allYAML, "zz-ae.yaml": aeYAML},
++			wantUAEOrder: []string{"all-clients", "ae-carriers"},
++		},
++		{
++			name:         "ae sorts before all",
++			files:        map[string]string{"aa-ae.yaml": aeYAML, "zz-all.yaml": allYAML},
++			wantUAEOrder: []string{"ae-carriers", "all-clients"},
++		},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			p, _, _ := newTestRelayPolicy(t, tc.files)
++
++			require.Equal(t, []string{"ae-carriers"}, p.PaddedPolicyNames())
++
++			// UAE address matches both policies (each listed once despite
++			// overlapping manual_prefixes + prefixes) and enables padding.
++			uae := p.MatchPolicy("2.48.0.1")
++			require.True(t, uae.Matched)
++			require.True(t, uae.DownlinkPadding)
++			require.Equal(t, tc.wantUAEOrder, uae.Policies)
++			require.Equal(t, tc.wantUAEOrder[0], uae.Policy)
++
++			// Non-UAE address matches only all-clients and keeps padding off.
++			nonUAE := p.MatchPolicy("198.51.100.1")
++			require.True(t, nonUAE.Matched)
++			require.False(t, nonUAE.DownlinkPadding)
++			require.Equal(t, []string{"all-clients"}, nonUAE.Policies)
++			require.Equal(t, "all-clients", nonUAE.Policy)
++		})
++	}
++
++	// Omitted downlink_padding defaults to false.
++	p, _, _ := newTestRelayPolicy(t, map[string]string{"omitted.yaml": omittedYAML})
++	m := p.MatchPolicy("203.0.113.5")
++	require.True(t, m.Matched)
++	require.False(t, m.DownlinkPadding)
++	require.Empty(t, p.PaddedPolicyNames())
++}
++
++func TestRelayPolicyReloadDownlinkPaddingToggle(t *testing.T) {
++	p, dir, clock := newTestRelayPolicy(t, map[string]string{
++		"all.yaml": "name: all-clients\ndownlink_padding: false\nprefixes: [0.0.0.0/0, '::/0']\n",
++		"ae.yaml":  "name: ae-carriers\ndownlink_padding: false\nprefixes: [2.48.0.0/14]\n",
++	})
++
++	require.False(t, p.MatchPolicy("2.48.0.1").DownlinkPadding)
++	require.Empty(t, p.PaddedPolicyNames())
++
++	writeRelayPolicyFile(t, dir, "ae.yaml", "name: ae-carriers\ndownlink_padding: true\nprefixes: [2.48.0.0/14]\n")
++	clock.t = clock.t.Add(relayPolicyRecheckInterval)
++	require.True(t, p.MatchPolicy("2.48.0.1").DownlinkPadding)
++	require.False(t, p.MatchPolicy("198.51.100.1").DownlinkPadding)
++	require.Equal(t, []string{"ae-carriers"}, p.PaddedPolicyNames())
++
++	writeRelayPolicyFile(t, dir, "ae.yaml", "name: ae-carriers\ndownlink_padding: false\nprefixes: [2.48.0.0/14]\n")
++	clock.t = clock.t.Add(relayPolicyRecheckInterval)
++	require.False(t, p.MatchPolicy("2.48.0.1").DownlinkPadding)
++	require.Empty(t, p.PaddedPolicyNames())
 +}
 +
 +func TestRelayPolicyFromEnv(t *testing.T) {
@@ -453,11 +621,14 @@ index 0000000..ba3e462
 +
 +func TestRelayPolicyStartupErrors(t *testing.T) {
 +	for name, files := range map[string]map[string]string{
-+		"invalid prefix": {"a.yaml": "name: a\nprefixes: [192.0.2.0/33]\n"},
-+		"missing name":   {"a.yaml": "prefixes: [192.0.2.0/24]\n"},
-+		"unknown field":  {"a.yaml": "name: a\nprefix: [192.0.2.0/24]\n"},
-+		"duplicate name": {"a.yaml": "name: a\n", "b.yaml": "name: a\n"},
-+		"not yaml":       {"a.yaml": "name: [\n"},
++		"invalid prefix":           {"a.yaml": "name: a\nprefixes: [192.0.2.0/33]\n"},
++		"missing name":             {"a.yaml": "prefixes: [192.0.2.0/24]\n"},
++		"unknown field":            {"a.yaml": "name: a\nprefix: [192.0.2.0/24]\n"},
++		"duplicate name":           {"a.yaml": "name: a\n", "b.yaml": "name: a\n"},
++		"not yaml":                 {"a.yaml": "name: [\n"},
++		"non-bool downlink_pad":    {"a.yaml": "name: a\ndownlink_padding: \"yes\"\nprefixes: [192.0.2.0/24]\n"},
++		"quoted bool downlink_pad": {"a.yaml": "name: a\ndownlink_padding: \"true\"\nprefixes: [192.0.2.0/24]\n"},
++		"numeric downlink_padding": {"a.yaml": "name: a\ndownlink_padding: 1\nprefixes: [192.0.2.0/24]\n"},
 +	} {
 +		dir := t.TempDir()
 +		for file, content := range files {
@@ -475,6 +646,7 @@ index 0000000..ba3e462
 +	p, _, _ := newTestRelayPolicy(t, nil)
 +	_, ok := p.Match("192.0.2.17")
 +	require.False(t, ok)
++	require.Empty(t, p.PaddedPolicyNames())
 +}
 +
 +func TestRelayPolicyReload(t *testing.T) {
@@ -592,12 +764,35 @@ index 0000000..ba3e462
 +	}
 +	p, err := NewRelayPolicy(dir)
 +	require.NoError(t, err)
++
++	byName := map[string]relayPolicyEntry{}
 +	for _, entry := range p.snapshot.Load().entries {
 +		require.NotEmpty(t, entry.prefixes, "policy %q has no prefix", entry.name)
++		byName[entry.name] = entry
 +	}
++
++	allEntry, ok := byName["all-clients"]
++	require.True(t, ok, "missing all-clients policy")
++	require.False(t, allEntry.downlinkPadding, "all-clients must not enable downlink_padding")
++
++	aeEntry, ok := byName["ae-carriers"]
++	require.True(t, ok, "missing ae-carriers policy")
++	require.True(t, aeEntry.downlinkPadding, "ae-carriers must enable downlink_padding")
++
++	uae := p.MatchPolicy("2.48.0.1")
++	require.True(t, uae.Matched)
++	require.True(t, uae.DownlinkPadding)
++	require.Contains(t, uae.Policies, "ae-carriers")
++	require.Contains(t, uae.Policies, "all-clients")
++
++	nonUAE := p.MatchPolicy("198.51.100.1")
++	require.True(t, nonUAE.Matched)
++	require.False(t, nonUAE.DownlinkPadding)
++	require.Contains(t, nonUAE.Policies, "all-clients")
++	require.NotContains(t, nonUAE.Policies, "ae-carriers")
 +}
 diff --git a/pkg/service/roommanager.go b/pkg/service/roommanager.go
-index 7b38c82..90d5b7b 100644
+index 6a70c6b..aa6fe1c 100644
 --- a/pkg/service/roommanager.go
 +++ b/pkg/service/roommanager.go
 @@ -100,6 +100,7 @@ type RoomManager struct {
@@ -608,7 +803,7 @@ index 7b38c82..90d5b7b 100644
  
  	forwardStats *sfu.ForwardStats
  
-@@ -127,6 +128,10 @@ func NewLocalRoomManager(
+@@ -129,6 +130,10 @@ func NewLocalRoomManager(
  	if err != nil {
  		return nil, err
  	}
@@ -619,7 +814,7 @@ index 7b38c82..90d5b7b 100644
  
  	r := &RoomManager{
  		config:            conf,
-@@ -148,6 +153,7 @@ func NewLocalRoomManager(
+@@ -151,6 +156,7 @@ func NewLocalRoomManager(
  		rooms: make(map[livekit.RoomName]*rtc.Room),
  
  		iceConfigCache: sutils.NewIceConfigCache[iceConfigCacheKey](0),
@@ -627,7 +822,7 @@ index 7b38c82..90d5b7b 100644
  
  		serverInfo: &livekit.ServerInfo{
  			Edition:       livekit.ServerInfo_Standard,
-@@ -369,7 +375,7 @@ func (r *RoomManager) StartSession(
+@@ -372,7 +378,7 @@ func (r *RoomManager) StartSession(
  				"participantInit", &pi,
  				"numParticipants", room.GetParticipantCount(),
  			)
@@ -636,7 +831,7 @@ index 7b38c82..90d5b7b 100644
  			if err = room.ResumeParticipant(
  				participant,
  				requestSource,
-@@ -1191,15 +1197,49 @@ func (r *RoomManager) refreshToken(participant types.LocalParticipant) error {
+@@ -1196,15 +1202,54 @@ func (r *RoomManager) refreshToken(participant types.LocalParticipant) error {
  }
  
  func (r *RoomManager) setIceConfig(roomName livekit.RoomName, participant types.LocalParticipant) *livekit.ICEConfig {
@@ -657,28 +852,33 @@ index 7b38c82..90d5b7b 100644
 +		participant.SetICEConfig(iceConfig)
 +		return iceConfig
 +	}
-+	return r.iceConfigCache.Get(iceConfigCacheKey{roomName, participant.Identity()})
-+}
-+
+ 	return r.iceConfigCache.Get(iceConfigCacheKey{roomName, participant.Identity()})
+ }
+ 
 +// getIceConfig matches addr, or the participant's join address when addr is empty.
 +func (r *RoomManager) getIceConfig(roomName livekit.RoomName, participant types.LocalParticipant, addr string) *livekit.ICEConfig {
 +	if iceConfig, ok := r.relayPolicyIceConfig(participant, addr); ok {
 +		return iceConfig
 +	}
- 	return r.iceConfigCache.Get(iceConfigCacheKey{roomName, participant.Identity()})
- }
- 
++	return r.iceConfigCache.Get(iceConfigCacheKey{roomName, participant.Identity()})
++}
++
 +// relayPolicyIceConfig: a relay-policy client starts where upstream ends after
 +// ICE failures, TURN/TLS only and forced relay (see relaypolicy.go).
 +func (r *RoomManager) relayPolicyIceConfig(participant types.LocalParticipant, addr string) (*livekit.ICEConfig, bool) {
 +	if addr == "" {
 +		addr = participant.GetClientInfo().GetAddress()
 +	}
-+	name, ok := r.relayPolicy.Match(addr)
-+	if !ok {
++	match := r.relayPolicy.MatchPolicy(addr)
++	if !match.Matched {
 +		return nil, false
 +	}
-+	participant.GetLogger().Infow("relay policy matched", "policy", name)
++	participant.GetLogger().Infow(
++		"relay policy matched",
++		"policy", match.Policy,
++		"policies", match.Policies,
++		"downlinkPadding", match.DownlinkPadding,
++	)
 +	return &livekit.ICEConfig{
 +		PreferenceSubscriber: livekit.ICECandidateType_ICT_TLS,
 +		PreferencePublisher:  livekit.ICECandidateType_ICT_TLS,

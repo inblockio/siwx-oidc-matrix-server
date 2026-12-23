@@ -205,12 +205,13 @@ services:
       # Signs the webhooks to lk-jwt (`webhook:` in config/livekit.yaml). Must be
       # the key lk-jwt runs with (LIVEKIT_KEY below); the secret is the key's own.
       LIVEKIT_WEBHOOK_API_KEY: "${LIVEKIT_KEY}"
-      # Downlink padding (livekit patch 0002 + the pion/turn patch in the same
-      # image; the stock image ignores it): every server-to-client TURN media
-      # message is padded up to this size, so the relayed flow's message sizes
-      # do not reveal call media (audio ~200 B at 50 Hz, video ~1200 B bursts).
-      # Unset or empty = off. Applies only to media the SERVER relays; the
-      # client's own uplink is the browser's and cannot be padded here.
+      # Policy-scoped TURN downlink padding (livekit patch 0002 + pion/turn
+      # patch 0001; the stock image ignores it): server-to-client TURN media
+      # messages are padded up to this size ONLY for callers matching a relay
+      # policy with `downlink_padding: true` (config/relay-policy/ae-carriers.yaml),
+      # while non-UAE callers stay on TURN/TLS :443 with normal unpadded
+      # ChannelData (config/relay-policy/all.yaml has `downlink_padding: false`).
+      # Unset or empty = off for all callers. Applies only to server downlink.
       LIVEKIT_TURN_DOWNLINK_PAD_BYTES: "1300"
     # No host-published ports (2026-10-20, as on prod and dev-aquafire):
     # under the catch-all relay policy (config/relay-policy/all.yaml) every

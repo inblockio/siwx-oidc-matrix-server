@@ -25,50 +25,68 @@ d=$(mktemp -d -p ~/.cache) && git -C "$d" init -q && git -C "$d" fetch -q --dept
   && git -C "$d" apply --check "$PWD/patches/pion-turn/0001-downlink-padding.patch" && echo OK
 # then, in $d with the patch applied:
 podman run --rm -v "$d":/src -w /src -e GOTOOLCHAIN=local <golang image of the Dockerfile> \
-  go test -count=1 ./internal/allocation/
+  go test -count=1 ./internal/allocation/ ./internal/server/ .
 ```
 
 ## 1. `0001-downlink-padding.patch`
 
-**What.** Fixed-size downlink padding for the embedded TURN server. When a target is
-configured (only our livekit-server build configures one; upstream and a stock build
-behave identically), every media packet the server relays *to a client* is sent as a
-STUN Data indication padded up to that many bytes, so the message sizes the client's
+**What.** Per-allocation fixed-size downlink padding for the embedded TURN server.
+`ServerConfig.DownlinkPadTargetHandler` is invoked during `Allocate` after
+`MESSAGE-INTEGRITY` authentication and quota checks succeed, receiving the
+authenticated STUN `USERNAME`, `userID`, `realm`, and `srcAddr`, and returning an
+immutable per-allocation padding target in bytes (`<= 0` disables padding, giving exact
+upstream ChannelData / Data indication behaviour). For allocations with a positive
+target, every permitted media packet the server relays *to that client* is sent as a
+STUN Data indication padded up to that many bytes, so the message sizes that client's
 connection carries do not reveal call media (audio is normally ~200-byte packets at
-50 Hz, video ~1200-byte bursts; a relayed call is then size-uniform, like bulk TLS
-traffic on the same host). The knob lives in
+50 Hz, video ~1200-byte bursts). Non-padded allocations on the same TURN server run
+concurrently with zero padding overhead. The knob and credential opt-in live in
 [`patches/livekit/0002-turn-downlink-padding.patch`](../livekit/0002-turn-downlink-padding.patch)
-(`LIVEKIT_TURN_DOWNLINK_PAD_BYTES`, unset = off).
+(`LIVEKIT_TURN_DOWNLINK_PAD_BYTES`, scoped to relay policies with
+`downlink_padding: true`; unset = off).
 
 **How.** The padding rides an unregistered STUN attribute inside the Data indication
 (`stunAttrTypePadding`, 0x8070), not bytes between messages: TURN-over-TCP framing is
 self-delimiting (`proto.STUNConn`), so anything between messages would corrupt the
 stream, and comprehension-optional attribute types (0x8000-0xFFFF) must be ignored by
 receivers that do not understand them (RFC 8489 s. 14.2), so no client change is
-needed. With padding active the server also stops using ChannelData for
-server-to-client media and always sends the Data indication: ChannelData's TCP
-framing tolerates at most 3 padding bytes (`consumeSingleTURNFrame` rounds up to 4),
-so it cannot be padded, while the Data indication is the base TURN delivery every
-client implements. RFC 5766 s. 11.7 says the server sends a ChannelData message when a
-channel is bound - a deliberate deviation, accepted for the traffic-shape goal. Only
+needed. `Allocation.downlinkPadTarget` is set by `CreateAllocationWithDownlinkPadTarget`
+strictly before `packetConnHandler` starts (immutable thereafter, zero atomics in the
+relay loop; `CreateAllocation` retains its upstream signature delegating with target 0).
+Inside `packetConnHandler`, RFC 5766 s. 10.3 channel/permission checks always run
+first (unpermitted peers are always dropped even on padded allocations). For permitted
+or channel-bound peers on a padded allocation, the server sends a padded Data
+indication instead of ChannelData: ChannelData's TCP framing tolerates at most 3
+padding bytes (`consumeSingleTURNFrame` rounds up to 4), so it cannot be padded, while
+the Data indication is the base TURN delivery every client implements. RFC 5766 s. 11.7
+says the server sends a ChannelData message when a channel is bound - a deliberate
+deviation for padded allocations only, accepted for the traffic-shape goal. Only
 server-to-client media is padded; client-to-server messages and TURN control traffic
-(allocate, refresh, permissions) are untouched, because the client side of those is
-the browser's, which this server cannot change.
+(allocate, refresh, permissions) are untouched.
 
-**Why.** Traffic-shape parity: with the catch-all relay policy
-(`config/relay-policy/all.yaml`) every call rides TURN/TLS through the edge like any
-other TLS session, but the sizes of the relayed messages still named the flow as
-real-time media. POLICY.
+**Why.** Per-allocation policy scoping behind `caddy-l4`: callers in UAE carrier ranges
+(`config/relay-policy/ae-carriers.yaml`, `downlink_padding: true`) need fixed-size
+downlink framing over TURN/TLS, while non-UAE callers (`config/relay-policy/all.yaml`,
+`downlink_padding: false`) stay on TURN/TLS :443 without padding bandwidth overhead.
+Because `caddy-l4` terminates TLS and proxies plaintext TCP without PROXY protocol,
+`pion/turn` sees Caddy's bridge IP as `SrcAddr` for all clients, so the per-allocation
+callback resolves padding from the authenticated TURN `USERNAME` rather than `SrcAddr`.
+POLICY.
 
-**Evidence.** `internal/allocation/allocation.go` `packetConnHandler` (the relayed
-write path; ChannelData when a channel is bound, Data indication otherwise, both via
-`TurnSocket.WriteTo`), `internal/proto/stun_conn.go` (one `nextConn.Write` per message
-= one TLS record at a terminating edge), `internal/proto/chandata.go` `Encode`
-(4-byte TCP alignment). Tests: `internal/allocation/downlink_padding_test.go` (padded
-size within the target and 4-byte alignment, decodes as a Data indication with the
-peer address and payload intact, the declared body length covers the whole message,
-a video-sized payload passes unpadded, a non-UDP source falls back to the normal
-paths, non-STUN input is never modified), run by the Dockerfile in the patched tree.
+**Evidence.** `downlink_padding.go` (`DownlinkPadTargetHandler`), `server_config.go`,
+`server.go`, `internal/server/server.go`, `internal/server/turn.go` (`handleAllocateRequest`
+invokes `DownlinkPadTargetHandler` after `authenticateRequest` and `QuotaHandler`),
+`internal/allocation/allocation_manager.go` (`CreateAllocationWithDownlinkPadTarget`),
+`internal/allocation/allocation.go` (`packetConnHandler` permission-first per-allocation
+dispatch), `internal/proto/stun_conn.go`, `internal/proto/chandata.go`. Tests:
+`internal/allocation/downlink_padding_test.go` (unit padding invariants, concurrent
+padded vs unpadded allocations under one `Manager` with channel-bound and permission-only
+peers, and RFC 5766 s. 10.3 drop of unpermitted peers on padded allocations) and
+`downlink_padding_test.go` (real `turn.NewServer` over TCP with concurrent padded and
+unpadded clients sharing `127.0.0.1`, asserting exact `[1297, 1300]` padded Data
+indication vs unpadded ChannelData on the wire), run by the Dockerfile in the patched
+tree (`go test -count=1 ./internal/allocation/ ./internal/server/ .`, also verified with
+`-race`).
 
 **Upstream status.** Not filed. Upstream has no padding concept; the attribute is a
 reserved-range type, but the "ignore ChannelData, send indications" deviation makes

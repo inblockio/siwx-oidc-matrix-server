@@ -12,8 +12,11 @@ ICE, call media never leaves the client as plaintext STUN, DTLS or non-443 TURN 
 on-path DPI can flag as VoIP; it rides an ordinary TLS connection through the edge, same
 certificate and same handshake profile as any other site on the host. Since
 `all.yaml` (below) matches every client, that second reason is the default every
-deployment ships. Residual, accepted: packet timing and size statistics still look like
-real-time media; padding or cover traffic would be the fix and is not built.
+deployment ships. For carriers that also inspect packet-size distributions (UAE), a
+policy can opt into fixed-size server-to-client TURN downlink padding with
+`downlink_padding: true` (when `LIVEKIT_TURN_DOWNLINK_PAD_BYTES` is configured;
+`all.yaml` sets `downlink_padding: false` so non-UAE callers keep normal unpadded
+ChannelData over TURN/TLS).
 
 It needs our LiveKit image (`dockerfiles/Dockerfile.livekit`, patch
 [`patches/livekit/0001-relay-policy.patch`](../../patches/livekit/README.md)) and embedded
@@ -29,17 +32,22 @@ name: ae-carriers              # required, unique across files; LiveKit logs it 
 description: >-                # free text
   Who these networks are and why they are here.
 asns: [5384, 15802]            # one-line list; scripts/relay-policy-refresh reads it
+downlink_padding: true         # optional bool (default false); pads TURN downlink when LIVEKIT_TURN_DOWNLINK_PAD_BYTES > 0
 manual_prefixes: []            # hand-maintained CIDRs (IPv4 or IPv6), kept as they are
 prefixes:                      # generated from asns; must stay the LAST key
   - 2.48.0.0/14
 ```
 
-LiveKit matches `prefixes` and `manual_prefixes`. Unknown keys, a bad CIDR or a missing or
-duplicate name stop LiveKit at startup. CI loads this directory with the same code on every
-pull request (job "LiveKit patch tests and relay policy", `TestRelayPolicyValidateDir`) and
-again in the image build, so a broken file fails CI before it reaches a deployment. A
-running LiveKit re-checks this directory at most every 30 s and loads a changed or added
-file without a restart; a broken change keeps the previous policy and logs an error.
+LiveKit evaluates every loaded policy file against a client's address (`prefixes` and
+`manual_prefixes`) without short-circuiting, so a catch-all policy with
+`downlink_padding: false` (`all.yaml`) never shadows a carrier policy with
+`downlink_padding: true` (`ae-carriers.yaml`), regardless of filename order. Unknown
+keys, a non-boolean `downlink_padding`, a bad CIDR or a missing or duplicate name stop
+LiveKit at startup. CI loads this directory with the same code on every pull request
+(job "LiveKit patch tests and relay policy", `TestRelayPolicyValidateDir`) and again in
+the image build, so a broken file fails CI before it reaches a deployment. A running
+LiveKit re-checks this directory at most every 30 s and loads a changed or added file
+without a restart; a broken change keeps the previous policy and logs an error.
 
 ## Adding a country or carrier
 
@@ -67,10 +75,10 @@ outage cannot switch a policy off.
 
 ## Policies
 
-| File | Networks |
-|---|---|
-| `all.yaml` | Every client (`0.0.0.0/0`, `::/0`): the call-media default, see below |
-| `ae-carriers.yaml` | United Arab Emirates: e& (Etisalat) AS5384, AS8966; du AS15802, AS57187 |
+| File | Networks | Downlink padding |
+|---|---|---|
+| `all.yaml` | Every client (`0.0.0.0/0`, `::/0`): the call-media TURN/TLS default, see below | `false` |
+| `ae-carriers.yaml` | United Arab Emirates: e& (Etisalat) AS5384, AS8966; du AS15802, AS57187 | `true` |
 
 ## The catch-all
 

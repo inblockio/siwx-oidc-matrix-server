@@ -48,7 +48,7 @@ RUN git init -q /pion-turn \
     && git -C /pion-turn checkout -q FETCH_HEAD
 COPY patches/pion-turn/ /pion-turn-patches/
 RUN cd /pion-turn && for p in /pion-turn-patches/*.patch; do echo "applying $p"; git apply "$p" || exit 1; done
-RUN cd /pion-turn && go test -count=1 ./internal/allocation/
+RUN cd /pion-turn && go test -count=1 ./internal/allocation/ ./internal/server/ .
 
 # Replace the go.mod requirement with the patched tree for this build only (a
 # filesystem replace needs no go.sum entry). Must run before `go mod download`
@@ -67,7 +67,7 @@ RUN go mod download
 # for its Redis tests, which a build has not got.
 COPY config/relay-policy/ /relay-policy/
 RUN RELAY_POLICY_VALIDATE_DIR=/relay-policy \
-    go test -count=1 -run 'RelayPolicy|GetIceConfig|TurnDownlinkPad|CollectInterfaceIPs' ./pkg/service/ -args -docker=false
+    go test -count=1 -run 'RelayPolicy|GetIceConfig|TurnDownlinkPad|TURNAuthHandler|CollectInterfaceIPs' ./pkg/service/ -args -docker=false
 
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH GO111MODULE=on go build -buildvcs=false -a -o livekit-server ./cmd/server
 

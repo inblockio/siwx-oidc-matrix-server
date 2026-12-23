@@ -9,6 +9,7 @@ description: >-
   e& (Etisalat) AS5384 EMIRATES-INTERNET and AS8966 Etisalat-AS, du AS15802 DU-AS1
   and AS57187 DATAMENA (Virgin Mobile UAE runs on du).
 asns: [5384, 8966, 15802, 57187]
+downlink_padding: true
 manual_prefixes: []
 prefixes:
   - 2.16.44.0/24

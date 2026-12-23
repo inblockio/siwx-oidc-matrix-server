@@ -64,30 +64,39 @@ every client. The address is LiveKit's `ClientInfo.Address` (`GetClientIP`:
 for the forger, which costs TURN bandwidth and nothing else.
 
 **File format and reload.** `name` (required, unique), `description`, `asns` (input for
-`scripts/relay-policy-refresh`, not matched), `manual_prefixes` and `prefixes` (CIDRs,
-IPv4 and IPv6; IPv4-mapped IPv6 addresses match IPv4 ranges). Unknown keys, a bad CIDR, a
-missing or duplicate name or an unreadable directory stop the server at startup. A server
-without embedded TURN and its TLS leg (`turn.enabled`, `turn.domain`, `turn.tls_port`)
-ignores the policy with a warning, because forced relay without a TURN/TLS server would
-leave a matching client with no candidate at all. The
-directory is re-checked at most every 30 s on a join; a change of the file set or of a
-file's content is loaded without a restart, and a reload that fails keeps the previous
-policy and logs at error level. A match logs `relay policy matched` with the policy name
-(not the address).
+`scripts/relay-policy-refresh`, not matched), optional `downlink_padding` (boolean,
+defaults to `false`), `manual_prefixes` and `prefixes` (CIDRs, IPv4 and IPv6;
+IPv4-mapped IPv6 addresses match IPv4 ranges). `MatchPolicy` evaluates all loaded policy
+files without short-circuiting so a catch-all file (`all.yaml`, `downlink_padding: false`)
+can never shadow a carrier file (`ae-carriers.yaml`, `downlink_padding: true`) regardless
+of filename order; `DownlinkPadding` is true if any matching policy sets it. Unknown
+keys, a non-boolean `downlink_padding`, a bad CIDR, a missing or duplicate name or an
+unreadable directory stop the server at startup. A server without embedded TURN and its
+TLS leg (`turn.enabled`, `turn.domain`, `turn.tls_port`) ignores the policy with a
+warning, because forced relay without a TURN/TLS server would leave a matching client
+with no candidate at all. The directory is re-checked at most every 30 s on a join; a
+change of the file set or of a file's content is loaded without a restart, and a reload
+that fails keeps the previous policy and logs at error level. A match logs
+`relay policy matched` with `policy`, `policies`, and `downlinkPadding` (never the raw
+address).
 
 **Why.** Some carriers filter UDP media (VoIP blocking): ICE then either fails slowly
 before reaching TURN/TLS, or a UDP path connects and is cut later. Team members abroad on
-such networks need calls that work from the start. POLICY.
+such networks need calls that work from the start, and all callers default to TURN/TLS
+:443 via `all.yaml`, with per-policy `downlink_padding` opt-in for UAE carriers. POLICY.
 
 **Evidence.** Mechanism: `pkg/service/roommanager.go` (`getIceConfig`,
 `iceServersForParticipant`), `pkg/rtc/participant.go` (`OnICEConfigChanged`, ForceRelay) at
 v1.13.10; livekit-client 2.22.3 `src/room/RTCEngine.ts` (iceServers, forceRelay). Tests:
 `pkg/service/relaypolicy_test.go` (matching for IPv4, IPv6, mapped, zones, ports and
-forwarded lists; startup errors; reload on added, changed, broken, fixed and removed
-files; the TURN/TLS guard; `getIceConfig` with and without a match and with the resume
-address; `resumeIceConfig` applying the config before the response), run by the Dockerfile,
-which also loads this repository's `config/relay-policy/` (`TestRelayPolicyValidateDir`), so a
-broken policy file fails CI instead of stopping LiveKit.
+forwarded lists; `downlink_padding` true/false/omitted and non-bool startup errors;
+multi-policy non-shadowing in both filename orders; hot reload on added, changed,
+toggled `downlink_padding`, broken, fixed and removed files; `PaddedPolicyNames`; the
+TURN/TLS guard; `getIceConfig` with and without a match and with the resume address;
+`resumeIceConfig` applying the config before the response), run by the Dockerfile,
+which also loads this repository's `config/relay-policy/` (`TestRelayPolicyValidateDir`,
+asserting `all-clients` has `downlink_padding: false`, `ae-carriers` has
+`downlink_padding: true`, UAE IP matches padded, and non-UAE IP matches unpadded).
 
 **Upstream status.** Not filed. Upstream has no per-address client configuration
 (`clientconfiguration.StaticConfigurations` is compiled in and matches client metadata).
@@ -97,25 +106,54 @@ ICE for clients by address range; then move the policy files to it and drop the 
 
 ## 2. `0002-turn-downlink-padding.patch`
 
-**What.** The knob for fixed-size TURN downlink padding: `LIVEKIT_TURN_DOWNLINK_PAD_BYTES`
-is the size, in bytes, that every server-to-client TURN media message is padded up to.
-Unset or empty disables it (upstream behaviour). The behaviour itself lives in the
-pion/turn module the server embeds, patched by the same image build
-([`patches/pion-turn/`](../pion-turn/README.md), entry 1 there); this patch only parses
-and applies the value, at `NewTurnServer` before the TURN server is created, because the
-patched module reads the target server-wide. A set but invalid value (not a number,
-outside 64-60000) stops the server at startup, so a typo can never half-enable padding.
+**What.** Policy-scoped fixed-size TURN downlink padding: `LIVEKIT_TURN_DOWNLINK_PAD_BYTES`
+sets the target size, in bytes, applied ONLY to allocations whose caller matched a relay
+policy with `downlink_padding: true` (e.g. `config/relay-policy/ae-carriers.yaml`),
+while all non-matching callers (including `config/relay-policy/all.yaml`, which sets
+`downlink_padding: false`) stay on TURN/TLS :443 with normal unpadded ChannelData.
+Unset or empty disables padding for everyone; setting `LIVEKIT_TURN_DOWNLINK_PAD_BYTES`
+without an active relay policy (or with no `downlink_padding: true` policy) fails safe
+to unpadded and logs a startup warning. A set but invalid value (not a number, outside
+64-60000) stops the server at startup. The wire-level per-allocation padding lives in
+[`patches/pion-turn/0001-downlink-padding.patch`](../pion-turn/README.md).
 
-**How.** `pkg/service/turnpad.go` (`parseTurnDownlinkPadEnv`, `applyTurnDownlinkPad`,
-called from `NewTurnServer` in `pkg/service/turn.go`, which also logs
-`turn.downlink_pad_bytes` in the startup summary).
+**How.** Because `caddy-l4` terminates TLS and proxies plaintext TCP without PROXY
+protocol, the embedded TURN server sees Caddy's Docker bridge IP as `SrcAddr`, never the
+caller's real IP. Instead, `RoomManager` evaluates `RelayPolicy.MatchPolicy(addr)` using
+LiveKit's real client address (`ClientInfo.Address` on join, `pi.Client.GetAddress()` on
+resume/roam) and mints credentials via `TURNAuthHandler.createTurnCredentials`: unpadded
+callers get the exact upstream 3-part format (`<apiKey>|<pID>|<expiry>`, password from
+`<secret>|<pID>|<expiry>`), preserving 100% compatibility with `scripts/turnprobe` and
+external probes; padded callers get a 4-part format (`<apiKey>|<pID>|<expiry>|pad`,
+password from `<secret>|<pID>|<expiry>|pad`) that cryptographically binds `|pad` to
+`MESSAGE-INTEGRITY` so a client cannot strip or forge padding without the API secret.
+`TURNAuthHandler.HandleAuth` accepts both 3-part and 4-part `|pad` usernames while
+returning the same `userID = string(pID)` for per-user allocation quotas and keeping
+expired-`Allocate` rejection vs expired non-`Allocate` refresh semantics. `NewTurnServer`
+wires `serverConfig.DownlinkPadTargetHandler = newTurnDownlinkPadTargetHandler(padBytes)`
+which resolves the per-allocation target from the authenticated username and logs only
+opaque `participantID`, `downlinkPadding`, and `downlinkPadBytes` (no raw IP, API key,
+username, or secret).
 
-**Why.** Traffic-shape parity for relayed call media; see the pion/turn registry entry
-for the full reasoning. POLICY.
+**Why.** Tim ruling D59: keep TURN/TLS :443 default for all callers, while turning
+1300-byte fixed-size downlink padding on only for UAE callers so non-UAE callers do not
+pay padding overhead on every audio packet. POLICY.
 
-**Evidence.** Tests: `pkg/service/turnpad_test.go` (`TestParseTurnDownlinkPadEnv`:
-unset/whitespace disable, floor and ceiling, every invalid form rejected), run by the
-Dockerfile beside the relay-policy tests.
+**Evidence.** `pkg/service/turnpad.go`, `pkg/service/turn.go` (`NewTurnServer`,
+`TURNAuthHandler.HandleAuth`), `pkg/service/roommanager.go` (`NewLocalRoomManager`,
+`StartSession` resume branch, `shouldPadParticipantDownlink`,
+`iceServersForParticipantForAddr`, `relayPolicyIceConfig` effective
+`downlinkPadding` log). Tests: `pkg/service/turnpad_test.go`
+(`TestParseTurnDownlinkPadEnv`; `TestTurnDownlinkPadCredentialsAndAuth` covering 3-part
+compat, 4-part auth, quota `userID`, expired Allocate vs non-Allocate, tamper resistance,
+and malformed usernames; `TestTurnDownlinkPadRoomManagerJoinAndResume` covering UAE and
+non-UAE joins, non-UAE↔UAE roaming on resume, env-unset disable, and nil-policy fail-safe;
+`TestTurnDownlinkPadRelayPolicyMatchLog` verifying `relayPolicyIceConfig` logs effective
+`downlinkPadding` gated on `turnDownlinkPadBytes > 0`;
+and `TestTurnDownlinkPadEndToEndMixedAllocations` running a real `NewTurnServer` over
+loopback TCP with concurrent UAE padded, Germany unpadded, `turnprobe` 3-part, and
+tampered clients sharing `127.0.0.1`), run by the Dockerfile (`TestTurnDownlinkPad*`,
+`TestTURNAuthHandler*`) and verified with `-race`.
 
 **Upstream status.** Not filed. Upstream has no such setting.
 
