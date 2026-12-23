@@ -1,14 +1,9 @@
-# Opt-in override for a deployment WITHOUT embedded TURN and its TLS edge
-# (`turn.enabled: false`, the default in config/livekit.yaml). docker-compose.yml
-# publishes no LiveKit ports because, with TURN/TLS on :443, every client is
-# relay-only and the SFU's ports stay container-internal. Without TURN there is
-# no relay, so clients need direct ICE to the SFU's UDP media range: publish it
-# here and allow it in the host firewall (Docker publishes bypass ufw for the
-# container, but a host firewall in front still has to let it through).
-#
-# Use with COMPOSE_FILE=docker-compose.yml:docker-compose.direct-media.yml in
-# .env (see .env.example). The range must match rtc.port_range_start/end in
-# config/livekit.yaml exactly.
+# Kept for backwards compatibility with deployments that still list
+# COMPOSE_FILE=docker-compose.yml:docker-compose.direct-media.yml in .env.
+# As of D56 (2026-12-23), docker-compose.yml publishes 7881/tcp,
+# 20100-20200/udp and 3478/udp directly by default (carrier-scoped relay
+# policy: ae-carriers.yaml only). The range matches rtc.port_range_start/end
+# in config/livekit.yaml.
 services:
   livekit:
     ports:

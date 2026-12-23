@@ -212,23 +212,27 @@ services:
       # Unset or empty = off. Applies only to media the SERVER relays; the
       # client's own uplink is the browser's and cannot be padded here.
       LIVEKIT_TURN_DOWNLINK_PAD_BYTES: "1300"
-    # No host-published ports (2026-10-20, as on prod and dev-aquafire):
-    # under the catch-all relay policy (config/relay-policy/all.yaml) every
-    # client is relay-only over TURN/TLS, which terminates at the edge :443
-    # (SNI split; container 5349 is internal to the proxy network), so the
-    # direct-ICE TCP port 7881, the UDP media range 20100-20200 and the plain
-    # TURN UDP listener 3478 are unused. Relayed checks toward the SFU's media
-    # ports are delivered inside the container (livekit patch 0003, in the
-    # default image above), and TURN relay allocations bind container-internal
-    # ports (turn.relay_range default 30000-40000). Removing a publish is what
-    # closes a port: Docker publishes bypass the host firewall (ufw). The
-    # ranges stay in config/livekit.yaml: they name what the SFU binds inside
-    # the container (the media-port allowlist for embedded TURN relays on this
-    # host's own addresses).
-    # This needs embedded TURN with the TLS edge (`turn.enabled` in
-    # config/livekit.yaml, off by default). A deployment without it has no
-    # relay and must publish the media range for direct ICE: add
-    # docker-compose.direct-media.yml (COMPOSE_FILE in .env.example).
+    # Carrier-scoped relay policy (D56, 2026-12-23): config/relay-policy/ ships
+    # ae-carriers.yaml only (all.yaml removed). Non-UAE clients use direct UDP
+    # media (20100-20200/udp) with ICE/TCP fallback (7881/tcp) and plain
+    # TURN/UDP (3478/udp); matching carrier clients stay relay-only over
+    # TURN/TLS :443 via caddy-l4 SNI split to container 5349 (internal to the
+    # proxy network — NEVER host-publish 5349), with patch 0003 local delivery
+    # and LIVEKIT_TURN_DOWNLINK_PAD_BYTES=1300. Allow 7881/tcp, 20100:20200/udp
+    # and 3478/udp in the host firewall, and set host sysctls for BBR + fq +
+    # 8 MiB socket buffers (net.core.rmem_max/wmem_max=8388608).
+    ports:
+      - "7881:7881/tcp"
+      # Below the Linux ephemeral range (32768-60999) so these listeners cannot
+      # collide with the host's own ephemeral source ports. MUST match
+      # rtc.port_range_start/end in config/livekit.yaml exactly, and the host
+      # firewall must allow 20100:20200/udp.
+      - "20100-20200:20100-20200/udp"
+      # Embedded TURN (UDP leg only). TURN-TLS terminates at the edge
+      # (caddy-l4 SNI split on 443 -> plaintext TURN to container port 5349
+      # over the proxy network), so 5349 MUST NOT be host-published. The host
+      # firewall must allow 3478/udp.
+      - "3478:3478/udp"
     volumes:
       - ./config/livekit.yaml:/etc/livekit.yaml:ro
       # The DIRECTORY, never a single policy file: a git checkout replaces a

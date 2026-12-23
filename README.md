@@ -129,17 +129,15 @@ clients behind symmetric NAT or strict firewalls cannot join a call. Enabling it
 edge that splits `:443` by SNI (the `caddy-l4` image), a DNS record for the TURN host, and
 `turn.enabled: true` with your `turn.domain` in `config/livekit.yaml`; the
 `/siwx-matrix-setup` skill has the steps. With TURN on, our LiveKit image
-(`dockerfiles/Dockerfile.livekit`) can force relay over TURN/TLS from the first second,
+(`dockerfiles/Dockerfile.livekit`) forces relay over TURN/TLS from the first second,
 by IP range: the relay policy in
-[`config/relay-policy/`](config/relay-policy/README.md), which ships a catch-all
-(`all.yaml`) so every client gets it by default. A relayed call needs no
-direct-ICE or plain-TURN ports (7881/tcp and 3478/udp are closed), but the UDP
-media range stays published: a client's relayed checks hairpin through it to the
-SFU's advertised candidate, and the local-delivery patch that would remove that
-need is not yet qualified. The same image pads the server-to-client TURN media
-messages to a fixed size (`LIVEKIT_TURN_DOWNLINK_PAD_BYTES`, see
-`patches/pion-turn/README.md`), so a relayed call's message sizes do not name it
-as real-time media.
+[`config/relay-policy/`](config/relay-policy/README.md) ships carrier-scoped
+(`ae-carriers.yaml`) by default so callers outside UDP-filtering networks use
+direct UDP (`docker-compose.yml` publishes `7881/tcp`, `20100-20200/udp`, and
+`3478/udp`, while keeping `5349/tcp` edge-internal). Relayed TURN/TLS traffic
+delivers relay-to-SFU checks inside the container (`0003-turn-relay-local-delivery.patch`)
+and pads server-to-client TURN media messages to a fixed size
+(`LIVEKIT_TURN_DOWNLINK_PAD_BYTES`, see `patches/pion-turn/README.md`).
 
 ## Services
 
