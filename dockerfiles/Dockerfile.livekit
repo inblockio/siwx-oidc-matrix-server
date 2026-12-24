@@ -11,18 +11,18 @@
 
 # Declared before the first FROM so the runtime stage can stamp the tag as
 # org.opencontainers.image.base.version.
-ARG LIVEKIT_TAG=v1.13.11
-ARG LIVEKIT_COMMIT=385aa40f9292fe1db8caad87301e4b285b7c198a
+ARG LIVEKIT_TAG=v1.14.1
+ARG LIVEKIT_COMMIT=8a74bad9688b94282ffb8f511a1f6645738886d1
 
-FROM docker.io/library/golang:1.27.3-alpine3.24@sha256:f2c872bcee949b7be9c490efd02b48a8a2fbf947cdf533f1c58525ec9d8170fd AS builder
+FROM docker.io/library/golang:1.27.4-alpine3.24@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS builder
 
 ARG LIVEKIT_TAG
 ARG LIVEKIT_COMMIT
 # pion/turn is the embedded TURN server livekit-server builds against; the
 # downlink padding (patches/pion-turn/) lives there, next to the allocation
 # code it changes.
-ARG PION_TURN_TAG=v5.0.13
-ARG PION_TURN_COMMIT=6ab77aaaf62008ccb5b5ba731a65cdedf2e2487b
+ARG PION_TURN_TAG=v5.1.4
+ARG PION_TURN_COMMIT=bc5cb6ceb399661dbaab95867ce290cc309386b2
 ARG TARGETARCH
 
 # Build with exactly the toolchain in this image, as upstream does.
@@ -51,27 +51,30 @@ RUN cd /pion-turn && for p in /pion-turn-patches/*.patch; do echo "applying $p";
 RUN cd /pion-turn && go test -count=1 ./internal/allocation/ ./internal/server/ .
 
 # Replace the go.mod requirement with the patched tree for this build only (a
-# filesystem replace needs no go.sum entry). Must run before `go mod download`
-# resolves it below.
+# filesystem replace needs no go.sum entry). pion/turn v5.1.4 requires
+# pion/transport/v5 v5.1.6 (one patch above LiveKit v1.14.1's v5.1.5), so
+# resolve its sum.golang.org-verified go.sum entry deterministically before
+# `go mod download`.
 RUN mkdir -p third_party/pion-turn \
     && cp -a /pion-turn/. third_party/pion-turn/ \
     && rm -rf third_party/pion-turn/.git \
-    && go mod edit -replace github.com/pion/turn/v5=./third_party/pion-turn
+    && go mod edit -replace github.com/pion/turn/v5=./third_party/pion-turn \
+    && go get github.com/pion/transport/v5@v5.1.6
 
 RUN go mod download
 
 # The relay-policy, downlink-padding and local-delivery tests (livekit
-# patches 1-3), including a load of this repository's own
-# config/relay-policy/, so a broken policy file fails the build, not a LiveKit
-# start. -docker=false: pkg/service's TestMain otherwise needs a Docker daemon
-# for its Redis tests, which a build has not got.
+# patches 1-3) plus key upstream TURN/ICE invariants, including a load of this
+# repository's own config/relay-policy/, so a broken policy file fails the
+# build, not a LiveKit start. -docker=false: pkg/service's TestMain otherwise
+# needs a Docker daemon for its Redis tests, which a build has not got.
 COPY config/relay-policy/ /relay-policy/
 RUN RELAY_POLICY_VALIDATE_DIR=/relay-policy \
-    go test -count=1 -run 'RelayPolicy|GetIceConfig|TurnDownlinkPad|TURNAuthHandler|CollectInterfaceIPs' ./pkg/service/ -args -docker=false
+    go test -count=1 -run 'RelayPolicy|GetIceConfig|ResumeICE|TurnDownlinkPad|TURNAuthHandler|TURNQuotaPrincipal|TURNPermissionBudget|TURNRelayPolicy|NoBroadcast|CollectInterfaceIPs' ./pkg/service/ -args -docker=false
 
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH GO111MODULE=on go build -buildvcs=false -a -o livekit-server ./cmd/server
 
-FROM docker.io/library/alpine:3.24.3@sha256:c6b073f8e9e58d881f6ffba6ebf3b9ebd60b9e7d6e8337018c0e68bb5c356873
+FROM docker.io/library/alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
 
 ARG LIVEKIT_TAG
 LABEL org.opencontainers.image.base.version="${LIVEKIT_TAG}"

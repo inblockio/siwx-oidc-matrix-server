@@ -5,8 +5,10 @@
 //
 // The credential derivation REIMPLEMENTS LiveKit's TURNAuthHandler
 // (pkg/service/turn.go at v1.12.0); it is not a copy of that code. Re-checked at
-// v1.13.10: credentials minted this way are still accepted (a zero expiry is
-// not, and this tool always sends one). Username:
+// v1.14.1: 3-part credentials minted this way are still accepted (a zero expiry
+// is not, and this tool always sends one; v1.14.1 RoomManager uses a hashed
+// turnQuotaPrincipal for pID, while TURNAuthHandler.HandleAuth still accepts
+// any opaque non-empty pID without `|`). Username:
 // base62("<api key>|<participant id>|<unix expiry>"); password:
 // base62(sha256("<api secret>|<participant id>|<unix expiry>")); realm
 // "livekit". Re-check it against that file whenever LiveKit is bumped.

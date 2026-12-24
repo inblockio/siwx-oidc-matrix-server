@@ -84,9 +84,9 @@ padded vs unpadded allocations under one `Manager` with channel-bound and permis
 peers, and RFC 5766 s. 10.3 drop of unpermitted peers on padded allocations) and
 `downlink_padding_test.go` (real `turn.NewServer` over TCP with concurrent padded and
 unpadded clients sharing `127.0.0.1`, asserting exact `[1297, 1300]` padded Data
-indication vs unpadded ChannelData on the wire), run by the Dockerfile in the patched
-tree (`go test -count=1 ./internal/allocation/ ./internal/server/ .`, also verified with
-`-race`).
+indication vs unpadded ChannelData on the wire, using `pion/stun/v4` on `pion/turn`
+`v5.1.4`), run by the Dockerfile in the patched tree (`go test -count=1
+./internal/allocation/ ./internal/server/ .`, also verified with `-race`).
 
 **Upstream status.** Not filed. Upstream has no padding concept; the attribute is a
 reserved-range type, but the "ignore ChannelData, send indications" deviation makes
