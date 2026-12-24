@@ -70,7 +70,7 @@ RUN go mod download
 # needs a Docker daemon for its Redis tests, which a build has not got.
 COPY config/relay-policy/ /relay-policy/
 RUN RELAY_POLICY_VALIDATE_DIR=/relay-policy \
-    go test -count=1 -run 'RelayPolicy|GetIceConfig|ResumeICE|TurnDownlinkPad|TURNAuthHandler|TURNQuotaPrincipal|TURNPermissionBudget|TURNRelayPolicy|NoBroadcast|CollectInterfaceIPs' ./pkg/service/ -args -docker=false
+    go test -count=1 -run 'RelayPolicy|GetIceConfig|IceServersForParticipant|ResumeICE|ResumeCandidateProtocol|ResumeUnsupportedPreference|RefreshTokenSigningKey|TurnDownlinkPad|TURNAuthHandler|TURNQuotaPrincipal|TURNAllocationQuota|TURNQuota|PermissionBudget|TURNRelayPolicy|NoBroadcast|RejectTCPRelay|RejectsTCPRelay|RelayAddressFamily|CollectInterfaceIPs' ./pkg/service/ -args -docker=false
 
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH GO111MODULE=on go build -buildvcs=false -a -o livekit-server ./cmd/server
 
