@@ -32,7 +32,7 @@ index 0000000..fbd2489
 +type DownlinkPadTargetHandler func(username, userID, realm string, srcAddr net.Addr) int32
 diff --git a/downlink_padding_test.go b/downlink_padding_test.go
 new file mode 100644
-index 0000000..5a8dc59
+index 0000000..17207d8
 --- /dev/null
 +++ b/downlink_padding_test.go
 @@ -0,0 +1,304 @@
@@ -63,7 +63,7 @@ index 0000000..5a8dc59
 +	"time"
 +
 +	"github.com/pion/logging"
-+	"github.com/pion/stun/v3"
++	"github.com/pion/stun/v4"
 +	"github.com/pion/turn/v5/internal/proto"
 +)
 +
@@ -341,7 +341,7 @@ index 0000000..5a8dc59
 +	}
 +}
 diff --git a/internal/allocation/allocation.go b/internal/allocation/allocation.go
-index 796a3f5..96fb71e 100644
+index c8038de..0f16571 100644
 --- a/internal/allocation/allocation.go
 +++ b/internal/allocation/allocation.go
 @@ -46,6 +46,7 @@ type Allocation struct {
@@ -352,7 +352,7 @@ index 796a3f5..96fb71e 100644
  
  	// Relay Transport for UDP
  	relayPacketConn net.PacketConn
-@@ -260,6 +261,12 @@ func (a *Allocation) AddressFamily() proto.RequestedAddressFamily {
+@@ -257,6 +258,12 @@ func (a *Allocation) AddressFamily() proto.RequestedAddressFamily {
  	return a.addressFamily
  }
  
@@ -365,7 +365,7 @@ index 796a3f5..96fb71e 100644
  // SetResponseCache cache allocation response for retransmit allocation request.
  func (a *Allocation) SetResponseCache(transactionID [stun.TransactionIDSize]byte, attrs []stun.Setter) {
  	a.responseCache.Store(&allocationResponse{
-@@ -389,6 +396,18 @@ func (a *Allocation) packetConnHandler(manager *Manager) {
+@@ -386,6 +393,18 @@ func (a *Allocation) packetConnHandler(manager *Manager) {
  			srcAddr)
  
  		if channel := a.GetChannelByAddr(srcAddr); channel != nil { // nolint:nestif
@@ -384,7 +384,7 @@ index 796a3f5..96fb71e 100644
  			channelData := &proto.ChannelData{
  				Data:   buffer[:n],
  				Number: channel.Number,
-@@ -399,6 +418,15 @@ func (a *Allocation) packetConnHandler(manager *Manager) {
+@@ -396,6 +415,15 @@ func (a *Allocation) packetConnHandler(manager *Manager) {
  				a.log.Errorf("Failed to send ChannelData from allocation %v %v", srcAddr, err)
  			}
  		} else if p := a.GetPermission(srcAddr); p != nil {
@@ -467,7 +467,7 @@ index 07dc484..c1417f9 100644
  	case proto.ProtoUDP:
 diff --git a/internal/allocation/downlink_padding.go b/internal/allocation/downlink_padding.go
 new file mode 100644
-index 0000000..e7c6980
+index 0000000..62a277f
 --- /dev/null
 +++ b/internal/allocation/downlink_padding.go
 @@ -0,0 +1,118 @@
@@ -491,7 +491,7 @@ index 0000000..e7c6980
 +	"encoding/binary"
 +	"net"
 +
-+	"github.com/pion/stun/v3"
++	"github.com/pion/stun/v4"
 +
 +	"github.com/pion/turn/v5/internal/proto"
 +)
@@ -591,7 +591,7 @@ index 0000000..e7c6980
 +}
 diff --git a/internal/allocation/downlink_padding_test.go b/internal/allocation/downlink_padding_test.go
 new file mode 100644
-index 0000000..a681641
+index 0000000..db9248b
 --- /dev/null
 +++ b/internal/allocation/downlink_padding_test.go
 @@ -0,0 +1,389 @@
@@ -619,7 +619,7 @@ index 0000000..a681641
 +	"time"
 +
 +	"github.com/pion/logging"
-+	"github.com/pion/stun/v3"
++	"github.com/pion/stun/v4"
 +
 +	"github.com/pion/turn/v5/internal/proto"
 +)
@@ -985,7 +985,7 @@ index 0000000..a681641
 +	}
 +}
 diff --git a/internal/server/server.go b/internal/server/server.go
-index 77796cd..086e0d1 100644
+index 1f79752..cc24792 100644
 --- a/internal/server/server.go
 +++ b/internal/server/server.go
 @@ -35,6 +35,9 @@ type Request struct {
@@ -999,10 +999,10 @@ index 77796cd..086e0d1 100644
  	Realm string
  
 diff --git a/internal/server/turn.go b/internal/server/turn.go
-index 5bd07cd..5e84084 100644
+index 843b791..f680093 100644
 --- a/internal/server/turn.go
 +++ b/internal/server/turn.go
-@@ -221,8 +221,23 @@ func handleAllocateRequest(req Request, stunMsg *stun.Message) error { //nolint:
+@@ -214,8 +214,23 @@ func handleAllocateRequest(req Request, stunMsg *stun.Message) error { //nolint:
  	//    with a 300 (Try Alternate) error if it wishes to redirect the
  	//    client to a different server.  The use of this error code and
  	//    attribute follow the specification in [RFC5389].
@@ -1027,7 +1027,7 @@ index 5bd07cd..5e84084 100644
  		fiveTuple,
  		req.Conn,
  		requestedTransport.Protocol,
-@@ -231,6 +246,7 @@ func handleAllocateRequest(req Request, stunMsg *stun.Message) error { //nolint:
+@@ -224,6 +239,7 @@ func handleAllocateRequest(req Request, stunMsg *stun.Message) error { //nolint:
  		userID,
  		realmAttr.String(),
  		requestedFamily,

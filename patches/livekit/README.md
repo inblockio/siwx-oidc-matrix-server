@@ -41,8 +41,9 @@ relay-only ICE over TURN/TLS on :443 from the first second of a join or resume. 
 from a directory of YAML files, one file per policy (a country or a carrier group), named by
 `LIVEKIT_RELAY_POLICY_DIR`. Unset, the server behaves exactly as upstream. The patch adds
 `pkg/service/relaypolicy.go` (loader, matcher, hot reload, TURN guard) and a small change in
-`pkg/service/roommanager.go`: the policy at construction, the match in `getIceConfig`, and
-`resumeIceConfig` for a resume.
+`pkg/service/roommanager.go`: the policy at construction, the match in `getIceConfigForAddr`,
+and `resumeICEForAddr` for a resume (keeping upstream `setIceConfig`, `getIceConfig`, and
+`resumeICE` signatures unchanged).
 
 **How.** It reuses upstream's own fallback: after ICE failures upstream caches an
 `ICEConfig` with `PreferenceSubscriber = ICT_TLS` for the participant, and on the next join
@@ -50,11 +51,11 @@ from a directory of YAML files, one file per policy (a country or a carrier grou
 participant's `ClientConfiguration.ForceRelay` becomes `ENABLED`. The patch returns that
 config up front for a matching address. A join matches the address it comes from. A resume
 matches the address the client resumes from (not the join address, so moving onto a listed
-network mid-call counts), and on a match the ICE config is applied before the
-ReconnectResponse is built: that response carries the participant's `ClientConfiguration`,
-whose `ForceRelay` follows the applied config, and upstream would only apply it afterwards
-(`Room.ResumeParticipant` sends the response, then `ICERestart`). A resume that does not match is
-upstream's, untouched, so a client that fell back to TURN/TLS on its own keeps what it was told. Every livekit-client honours `forceRelay`
+network mid-call counts), via `resumeICEForAddr` inside `Room.ResumeParticipant`'s
+`resolveICE` callback, so the ICE config is applied before `ReconnectResponse` is built
+(`ClientConfiguration.ForceRelay` follows the applied config). A resume that does not match
+falls through to upstream's learned `iceConfigCache` and `supportedCandidateProtocol`
+preference, so a client that fell back to TURN/TLS on its own keeps what it was told. Every livekit-client honours `forceRelay`
 (`iceTransportPolicy: 'relay'`) and the server's ICE servers; Element Call (in Element Web,
 in Element X, and as aqua-meet's fork) never overrides either, so one server patch covers
 every client. The address is LiveKit's `ClientInfo.Address` (`GetClientIP`:
@@ -85,15 +86,18 @@ before reaching TURN/TLS, or a UDP path connects and is cut later. Team members 
 such networks need calls that work from the start, and all callers default to TURN/TLS
 :443 via `all.yaml`, with per-policy `downlink_padding` opt-in for UAE carriers. POLICY.
 
-**Evidence.** Mechanism: `pkg/service/roommanager.go` (`getIceConfig`,
-`iceServersForParticipant`), `pkg/rtc/participant.go` (`OnICEConfigChanged`, ForceRelay) at
-v1.13.10; livekit-client 2.22.3 `src/room/RTCEngine.ts` (iceServers, forceRelay). Tests:
+**Evidence.** Mechanism: `pkg/service/roommanager.go` (`getIceConfigForAddr`,
+`resumeICEForAddr`, `iceServersForParticipant`), `pkg/rtc/room.go` (`ResumeParticipant`
+`resolveICE` callback), `pkg/rtc/transportmanager.go` (`SetICEConfig`, ForceRelay) at
+v1.14.1; livekit-client 2.22.3 `src/room/RTCEngine.ts` (iceServers, forceRelay). Tests:
 `pkg/service/relaypolicy_test.go` (matching for IPv4, IPv6, mapped, zones, ports and
 forwarded lists; `downlink_padding` true/false/omitted and non-bool startup errors;
 multi-policy non-shadowing in both filename orders; hot reload on added, changed,
 toggled `downlink_padding`, broken, fixed and removed files; `PaddedPolicyNames`; the
-TURN/TLS guard; `getIceConfig` with and without a match and with the resume address;
-`resumeIceConfig` applying the config before the response), run by the Dockerfile,
+TURN/TLS guard; `getIceConfig` / `getIceConfigForAddr` with and without a match, cached
+config and client preference fallback, and resume address override; `resumeICEForAddr`
+applying `ICT_TLS` before the response and preserving learned/requested fallback on
+non-match), run by the Dockerfile alongside upstream's `roommanager_token_test.go`,
 which also loads this repository's `config/relay-policy/` (`TestRelayPolicyValidateDir`,
 asserting `all-clients` has `downlink_padding: false`, `ae-carriers` has
 `downlink_padding: true`, UAE IP matches padded, and non-UAE IP matches unpadded).
@@ -128,7 +132,10 @@ external probes; padded callers get a 4-part format (`<apiKey>|<pID>|<expiry>|pa
 password from `<secret>|<pID>|<expiry>|pad`) that cryptographically binds `|pad` to
 `MESSAGE-INTEGRITY` so a client cannot strip or forge padding without the API secret.
 `TURNAuthHandler.HandleAuth` accepts both 3-part and 4-part `|pad` usernames while
-returning the same `userID = string(pID)` for per-user allocation quotas and keeping
+returning the same `userID = string(pID)` — where `iceServersForParticipantForAddr` passes
+upstream v1.14.1's cross-rejoin `turnQuotaPrincipal(apiKey, roomName, participant.Identity())`
+(LiveKit PR #5335) so padded and unpadded credentials for the same participant share one
+per-user allocation quota bucket across roaming and rejoins — and keeping
 expired-`Allocate` rejection vs expired non-`Allocate` refresh semantics. `NewTurnServer`
 wires `serverConfig.DownlinkPadTargetHandler = newTurnDownlinkPadTargetHandler(padBytes)`
 which resolves the per-allocation target from the authenticated username and logs only
@@ -140,20 +147,23 @@ username, or secret).
 pay padding overhead on every audio packet. POLICY.
 
 **Evidence.** `pkg/service/turnpad.go`, `pkg/service/turn.go` (`NewTurnServer`,
-`TURNAuthHandler.HandleAuth`), `pkg/service/roommanager.go` (`NewLocalRoomManager`,
-`StartSession` resume branch, `shouldPadParticipantDownlink`,
+`TURNAuthHandler.HandleAuth` on `pion/stun/v4` alongside upstream `StrictAddressFamily`,
+`turnPermissionBudget`, and `turnQuotaPrincipal`), `pkg/service/roommanager.go`
+(`NewLocalRoomManager`, `resumeICEForAddr`, `shouldPadParticipantDownlink`,
 `iceServersForParticipantForAddr`, `relayPolicyIceConfig` effective
 `downlinkPadding` log). Tests: `pkg/service/turnpad_test.go`
 (`TestParseTurnDownlinkPadEnv`; `TestTurnDownlinkPadCredentialsAndAuth` covering 3-part
 compat, 4-part auth, quota `userID`, expired Allocate vs non-Allocate, tamper resistance,
 and malformed usernames; `TestTurnDownlinkPadRoomManagerJoinAndResume` covering UAE and
-non-UAE joins, non-UAE↔UAE roaming on resume, env-unset disable, and nil-policy fail-safe;
-`TestTurnDownlinkPadRelayPolicyMatchLog` verifying `relayPolicyIceConfig` logs effective
-`downlinkPadding` gated on `turnDownlinkPadBytes > 0`;
+non-UAE joins, non-UAE↔UAE roaming on resume, cross-rejoin `turnQuotaPrincipal` quota
+sharing between padded and unpadded credentials, env-unset disable, and nil-policy
+fail-safe; `TestTurnDownlinkPadRelayPolicyMatchLog` verifying `relayPolicyIceConfig` logs
+effective `downlinkPadding` gated on `turnDownlinkPadBytes > 0`;
 and `TestTurnDownlinkPadEndToEndMixedAllocations` running a real `NewTurnServer` over
 loopback TCP with concurrent UAE padded, Germany unpadded, `turnprobe` 3-part, and
 tampered clients sharing `127.0.0.1`), run by the Dockerfile (`TestTurnDownlinkPad*`,
-`TestTURNAuthHandler*`) and verified with `-race`.
+`TestTURNAuthHandler*`, `TestTURNQuotaPrincipal*`, `TestTURNPermissionBudget*`) and
+verified with `-race` at v1.14.1.
 
 **Upstream status.** Not filed. Upstream has no such setting.
 
@@ -279,10 +289,12 @@ non-target source; loopback-only interfaces disable the rewrite; an excluded
 CIDR is skipped and an all-excluded set disables the rewrite, a malformed
 exclude rejected; the same write to a non-media port dropped; unit cases for
 every non-rewrite shape; the interface enumerator's exclusions), run by the
-Dockerfile beside the other livekit patch tests, and upstream's
-`TestTURNRelayPolicy_PacketConn` / `TestNewTurnServer_RelayPolicy`
-(loopback delivery, NewTurnServer with the excludes wiring) still pass
-unchanged.
+Dockerfile beside the other livekit patch tests, and upstream v1.14.1's
+`TestTURNRelayPolicy_PacketConn`, `TestTURNRelayPolicy_LocalAliases`
+(`!peer.IsLoopback() && !peer.IsUnspecified()` preserved),
+`TestNoBroadcastRelayAddressGenerator*` (`noBroadcastRelayAddressGenerator`
+preserved), and `TestNewTurnServer_RelayPolicy` (loopback delivery,
+`NewTurnServer` with the excludes wiring) still pass unchanged.
 
 **Upstream status.** Not filed. Upstream's embedded TURN relay policy
 (`turnRelayPolicy` in `pkg/service/turnrelay.go`) restricts relays to local

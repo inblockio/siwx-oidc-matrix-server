@@ -1,8 +1,8 @@
 diff --git a/pkg/service/turn.go b/pkg/service/turn.go
-index 0fd7656..eb7a59a 100644
+index 8ef8742..43087b8 100644
 --- a/pkg/service/turn.go
 +++ b/pkg/service/turn.go
-@@ -182,6 +182,12 @@ func NewTurnServer(conf *config.Config, authHandler turn.AuthHandler, standalone
+@@ -221,6 +221,12 @@ func NewTurnServer(conf *config.Config, authHandler turn.AuthHandler, standalone
  			relayAddrGen = telemetry.NewRelayAddressGenerator(relayAddrGen)
  		} else {
  			relayAddrGen = newTURNRelayPolicy(relayAddrGen, localIPs, mediaPorts)
@@ -16,7 +16,7 @@ index 0fd7656..eb7a59a 100644
  
  		if turnConf.TLSPort > 0 {
 diff --git a/pkg/service/turnrelay.go b/pkg/service/turnrelay.go
-index 618e66d..feec234 100644
+index 80c2ad6..8d531d1 100644
 --- a/pkg/service/turnrelay.go
 +++ b/pkg/service/turnrelay.go
 @@ -17,6 +17,8 @@ package service
@@ -25,10 +25,10 @@ index 618e66d..feec234 100644
  	"net/netip"
 +	"slices"
 +	"sync"
+ 	"syscall"
  
  	"github.com/pion/turn/v5"
- 	"github.com/pkg/errors"
-@@ -92,6 +94,19 @@ type turnRelayPolicy struct {
+@@ -133,6 +135,19 @@ type turnRelayPolicy struct {
  
  	localIPs   map[netip.Addr]struct{}
  	mediaPorts []portRange
@@ -48,17 +48,17 @@ index 618e66d..feec234 100644
  }
  
  func newTURNRelayPolicy(g turn.RelayAddressGenerator, localIPs map[netip.Addr]struct{}, mediaPorts []portRange) *turnRelayPolicy {
-@@ -99,9 +114,39 @@ func newTURNRelayPolicy(g turn.RelayAddressGenerator, localIPs map[netip.Addr]st
+@@ -140,9 +155,39 @@ func newTURNRelayPolicy(g turn.RelayAddressGenerator, localIPs map[netip.Addr]st
  		RelayAddressGenerator: g,
  		localIPs:              localIPs,
  		mediaPorts:            mediaPorts,
-+		interfaceIPs:           collectInterfaceIPs(),
++		interfaceIPs:          collectInterfaceIPs(),
  	}
  }
  
 +// collectInterfaceIPs returns this host's routable interface addresses
-+// (loopback, link-local and unspecified excluded), the addresses a packet
-+// addressed to this very host is actually delivered on.
++// (link-local and unspecified excluded), the addresses a packet addressed to
++// this very host is actually delivered on.
 +func collectInterfaceIPs() map[netip.Addr]struct{} {
 +	ips := make(map[netip.Addr]struct{})
 +	ifAddrs, err := net.InterfaceAddrs()
@@ -88,8 +88,8 @@ index 618e66d..feec234 100644
  func (g *turnRelayPolicy) allows(addr net.Addr) bool {
  	udpAddr, ok := addr.(*net.UDPAddr)
  	if !ok {
-@@ -111,8 +156,109 @@ func (g *turnRelayPolicy) allows(addr net.Addr) bool {
- 	if _, ok := g.localIPs[ap.Addr().Unmap().WithZone("")]; !ok {
+@@ -155,8 +200,109 @@ func (g *turnRelayPolicy) allows(addr net.Addr) bool {
+ 	if _, ok := g.localIPs[peer]; !ok && !peer.IsLoopback() && !peer.IsUnspecified() {
  		return true
  	}
 +	return g.isMediaPort(ap.Port())
@@ -199,7 +199,7 @@ index 618e66d..feec234 100644
  			return true
  		}
  	}
-@@ -128,17 +274,76 @@ func (g *turnRelayPolicy) AllocatePacketConn(c turn.AllocateListenerConfig) (net
+@@ -172,17 +318,76 @@ func (g *turnRelayPolicy) AllocatePacketConn(c turn.AllocateListenerConfig) (net
  }
  
  // turnRelayPacketConn silently drops relayed packets to peers the policy does
