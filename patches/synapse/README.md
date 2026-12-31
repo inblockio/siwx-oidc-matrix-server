@@ -72,11 +72,14 @@ The rules are the same as `patches/element-web/README.md`, and for the same reas
    ```
 
    It builds a Synapse checkout at the tag and runs the `inblock_directory` tests in
-   Synapse's own framework. The module
+   Synapse's own framework, with module and tests taken from siwx-oidc at the commit the
+   Dockerfile pins (a port of the module is made there, then the pin here moves). The run is
+   red unless the expected number of tests ran and passed. The module
    calls Synapse internals (`UserDirectoryHandler.search_users`, the profile store's
    `get_profile_field`, `Ratelimiter`, `rc_user_directory`; the list is at the top of
-   `synapse-modules/inblock_directory/module.py`), so a red test here after a bump means
-   the module needs a port, not that the test is wrong. See `docs/directory-search.md`.
+   [`synapse-modules/inblock_directory/module.py`](https://github.com/inblockio/siwx-oidc/blob/main/synapse-modules/inblock_directory/module.py)),
+   so a red test here after a bump means the module needs a port, not that the test is wrong.
+   See [directory-search.md](https://github.com/inblockio/siwx-oidc/blob/main/docs/directory-search.md).
 
    The same script also runs the `inblock_agent_marker` tests (`synapse-modules/inblock_agent_marker_tests`,
    `docs/agent-marker.md`), and `synapse-modules/run-tests.sh --postgres` runs them on Postgres, prod's

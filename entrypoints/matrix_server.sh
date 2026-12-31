@@ -1163,8 +1163,8 @@ apply_guest_policy() {
 # The module answers "whom may this asker find under this term?" for admitted
 # service accounts, with the rows Synapse's own user directory gives that asker
 # plus each local hit's io.inblock.did profile field. The code is in the image
-# (dockerfiles/Dockerfile, synapse-modules/inblock_directory); this function only
-# registers it. Contract: docs/directory-search.md.
+# (dockerfiles/Dockerfile takes it from inblockio/siwx-oidc); this function only
+# registers it. Contract: docs/directory-search.md in inblockio/siwx-oidc.
 #
 # FLAG OFF (DIRECTORY_ADMITTED_SERVICES unset or empty): the module is NOT
 # registered. A module entry this function wrote on an earlier boot is removed

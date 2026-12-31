@@ -538,16 +538,17 @@ and uncomment the `GUEST_POLICY_SRC` volume of `matrix_synapse` in `docker-compo
 
 ### Directory search module (optional)
 
-The Synapse image carries a small module, `inblock_directory` (Apache-2.0, `synapse-modules/`,
-tests included), that lets an admitted service account ask which people a given user may find
+The Synapse image carries a small module, `inblock_directory` (Apache-2.0), that lets an admitted service account ask which people a given user may find
 under a search term, with each local hit's `io.inblock.did` profile field. It returns exactly the rows
 Synapse's own user directory gives that user; it grants nothing and verifies nothing. It is
 **off by default**: set `DIRECTORY_ADMITTED_SERVICES` (comma separated MXIDs of local service
 accounts) in `.env` and `entrypoints/matrix_server.sh` registers it on every boot; unset or
 empty removes the entry again. Contract, errors, logging rule and how to cut a service off:
-[docs/directory-search.md](docs/directory-search.md). Its tests run in Synapse's own test
-framework (`synapse-modules/run-tests.sh`), which CI runs on every change to the module, the
-Synapse patches or the Synapse pin, and are a step of the Synapse bump procedure.
+[directory-search.md](https://github.com/inblockio/siwx-oidc/blob/main/docs/directory-search.md) in siwx-oidc. The module's code and tests live there too
+([`synapse-modules/`](https://github.com/inblockio/siwx-oidc/tree/main/synapse-modules)); `dockerfiles/Dockerfile` takes it from
+one fixed commit. `synapse-modules/run-tests.sh` here runs its tests at that commit and at the
+Synapse version of the image, in Synapse's own test framework; CI runs it on every change to
+the Synapse patches or the Dockerfile, and it is a step of the Synapse bump procedure.
 
 ### Element Web Client
 

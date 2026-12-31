@@ -146,7 +146,7 @@ jobs:
           SIWX_ACCEPT_SCRATCH: ${{ runner.temp }}/synapse-secret-store-accept
         run: scripts/synapse-secret-store-accept.sh
 
-      # apply_directory_search (docs/directory-search.md) extracted from the entrypoint
+      # apply_directory_search (directory-search.md in inblockio/siwx-oidc) extracted from the entrypoint
       # and run against fixture homeserver.yaml files: registration, removal when the
       # setting is emptied, every refusal, other modules kept, byte-neutral when off.
       # The module's own behaviour is tested by synapse-modules/run-tests.sh, which

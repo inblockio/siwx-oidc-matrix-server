@@ -44,7 +44,7 @@ stores; nothing here can patch it.
 | `real-stack/Dockerfile.synapse` | Builds `FROM` the published Synapse image, for siwx-oidc's hand-run real-stack tests. |
 | `entrypoints/matrix_server.sh` | Synapse entrypoint: writes `homeserver.yaml` (see [What runs on every boot](#what-runs-on-every-boot)), and in the optional secret store mode reads every secret from a file ([docs/synapse-secret-files.md](docs/synapse-secret-files.md)). Baked into the image, not bind-mounted. |
 | `entrypoints/element_entrypoint.sh` | Element entrypoint: templates `config.json`, favicons, the theme stylesheet link. Bind-mounted by `docker-compose.yml`. |
-| `synapse-modules/` | Our own Synapse module baked into the Synapse image: `inblock_directory` (directory search for service accounts, [docs/directory-search.md](docs/directory-search.md)), its tests in Synapse's own framework (`inblock_directory_tests/`) and `run-tests.sh`. Registered by `apply_directory_search` in the entrypoint. |
+| `synapse-modules/` | Our own Synapse modules baked into the Synapse image: `inblock_agent_marker` ([docs/agent-marker.md](docs/agent-marker.md)) with its tests, and `run-tests.sh`. The directory search module `inblock_directory` is also in the image, registered by `apply_directory_search` in the entrypoint; its code and tests live in siwx-oidc ([directory-search.md](https://github.com/inblockio/siwx-oidc/blob/main/docs/directory-search.md)) and `dockerfiles/Dockerfile` takes it from one fixed commit (`fetch-directory-module.sh`, with a checksum). |
 | `config/` | Element config, nginx config and security headers, service-worker boot shim, theme CSS, LiveKit config, brand assets. |
 | `patches/synapse/`, `patches/element-web/`, `patches/element-call/` | Vendored patches and their registries (`README.md` in the first two). The two Element Call patches are built into the Element Web image and registered in `patches/element-web/README.md` (entries 18 and 19). |
 | `scripts/` | Registry, hunk and Copy Markdown vector checks and the Element patch unit tests (`element-patch-tests.sh`, run in CI), DID-field guard acceptance test, the secret store mode tests (`synapse-secret-store-accept.sh`, `synapse-secret-store-e2e.sh`, run in CI), localpart-vector check, deployment audits, the storage controller, e2e helpers. |
@@ -324,7 +324,7 @@ scripts/storage-controller-credential-test.sh  # where the storage controller re
 scripts/synapse-secret-store-accept.sh   # secret store mode, no runtime; needs mikefarah yq v4 and python3 (CI)
 scripts/synapse-secret-store-e2e.sh --image IMG  # secret store mode in containers, as 991:991 with group_add (CI)
 scripts/directory-search-accept.sh       # apply_directory_search: registration, removal, refusals; needs mikefarah yq v4 and python3 (CI)
-synapse-modules/run-tests.sh             # inblock_directory tests in Synapse's own framework at the pinned tag; needs network, cargo, uv (CI, path-filtered)
+synapse-modules/run-tests.sh             # module tests in Synapse's own framework at the pinned tag; needs network, cargo, uv (CI, path-filtered)
 scripts/check-did-localpart-vectors.sh   # needs `gh`; compares against siwx-oidc's fixture
 e2e-harness/run.sh smoke                 # hermetic stack; needs podman and a siwx-oidc checkout
 ```
@@ -337,11 +337,12 @@ e2e-harness/run.sh smoke                 # hermetic stack; needs podman and a si
   defect and is never listed.
 - Synapse patch tests run inside a Synapse checkout: see
   [patches/synapse/README.md](patches/synapse/README.md) rule 4.
-- The `inblock_directory` module tests also run inside a Synapse checkout, at the tag the
-  Dockerfile pins; `synapse-modules/run-tests.sh` sets that up, and
-  `.github/workflows/directory-module-tests.yml` runs it in CI (path-filtered: the module,
-  the Synapse patches, the Dockerfile, the entrypoint). A Synapse bump is not merged
-  while they are red (the module uses Synapse internals).
+- The module tests also run inside a Synapse checkout, at the tag the Dockerfile pins
+  (`inblock_directory` at the siwx-oidc commit the Dockerfile pins);
+  `synapse-modules/run-tests.sh` sets that up, and
+  `.github/workflows/directory-module-tests.yml` runs it in CI (path-filtered:
+  `synapse-modules/`, the Synapse patches, the Dockerfile, the entrypoint). A Synapse bump is
+  not merged while they are red (the modules use Synapse internals).
 - Element patch behaviour is covered by Playwright suites in siwx-oidc (`e2e/element/`);
   each registry entry names its leg. The unit tests a patch carries run in CI as above.
 - `scripts/element-deploy-audit.sh` and `verify-deployment.sh` probe a live deployment's
