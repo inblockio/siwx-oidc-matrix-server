@@ -157,7 +157,7 @@ RUN apt-get update \
 # directory is asked of the interpreter instead of being hard-coded, and the last
 # command imports the module with the installed Synapse: if a Synapse bump moved
 # something it imports, the build fails here and not at the first boot.
-ARG SIWX_OIDC_DIRECTORY_COMMIT=e75fe404aa2be7d2fdea4aabfa119b96712ff044
+ARG SIWX_OIDC_DIRECTORY_COMMIT=1486ac0bf7f6b942033c62f09ff13d026ead3e5b
 ARG SIWX_OIDC_DIRECTORY_SHA256=14ba01a7968b198038c7a2bd3e009a903f690be1d4e7385ae5f5989d7c7e5524
 COPY ./synapse-modules/fetch-directory-module.sh /usr/local/lib/fetch-directory-module.sh
 RUN bash /usr/local/lib/fetch-directory-module.sh \
