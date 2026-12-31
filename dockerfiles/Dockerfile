@@ -140,10 +140,16 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* /tmp/synapse-msc4133-acl.patch
 
 # ---------------------------------------------------------------------------
-# inblock_directory: the directory search module (docs/directory-search.md), our
-# own code (Apache-2.0), baked into the image so a deployment needs no mount. It
-# is inert until the entrypoint registers it (DIRECTORY_ADMITTED_SERVICES).
+# inblock_directory: the directory search module, our own code (Apache-2.0), baked
+# into the image so a deployment needs no mount. It is inert until the entrypoint
+# registers it (DIRECTORY_ADMITTED_SERVICES).
 #
+# The code lives in inblockio/siwx-oidc (server and client part of the directory in
+# one repository; operator guide: docs/directory-search.md there) and is taken from
+# ONE commit, written down here and nowhere else. The build fails when the files are
+# not the ones of the checksum (synapse-modules/fetch-directory-module.sh, which
+# says how to compute it). To move to a newer module, change both lines together.
+# run-tests.sh tests this same commit.
 # A .pth file in the interpreter's own site-packages puts /opt/inblock-modules on
 # sys.path for every process of this Python, whatever the user or environment
 # (Synapse runs as an unprivileged user after /start.py drops root, so the files
@@ -151,8 +157,15 @@ RUN apt-get update \
 # directory is asked of the interpreter instead of being hard-coded, and the last
 # command imports the module with the installed Synapse: if a Synapse bump moved
 # something it imports, the build fails here and not at the first boot.
-COPY ./synapse-modules/inblock_directory /opt/inblock-modules/inblock_directory
-RUN SITE="$(python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')" \
+ARG SIWX_OIDC_DIRECTORY_COMMIT=1486ac0bf7f6b942033c62f09ff13d026ead3e5b
+ARG SIWX_OIDC_DIRECTORY_SHA256=14ba01a7968b198038c7a2bd3e009a903f690be1d4e7385ae5f5989d7c7e5524
+COPY ./synapse-modules/fetch-directory-module.sh /usr/local/lib/fetch-directory-module.sh
+RUN bash /usr/local/lib/fetch-directory-module.sh \
+         "$SIWX_OIDC_DIRECTORY_COMMIT" "$SIWX_OIDC_DIRECTORY_SHA256" /tmp/siwx-oidc \
+    && mkdir -p /opt/inblock-modules \
+    && cp -r /tmp/siwx-oidc/synapse-modules/inblock_directory /opt/inblock-modules/ \
+    && rm -rf /tmp/siwx-oidc /usr/local/lib/fetch-directory-module.sh \
+    && SITE="$(python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')" \
     && echo /opt/inblock-modules > "${SITE}/inblock-modules.pth" \
     && python -m compileall -q /opt/inblock-modules \
     && chmod -R a+rX /opt/inblock-modules \

@@ -2,7 +2,7 @@
 #
 # directory-search-accept.sh: acceptance tests for apply_directory_search in
 # entrypoints/matrix_server.sh (registration of the inblock_directory Synapse module,
-# docs/directory-search.md).
+# docs/directory-search.md in inblockio/siwx-oidc).
 #
 # WHY THIS EXISTS. The function decides whether an endpoint that returns directory
 # rows exists at all, and for whom. Its value is in the paths a happy-path boot never

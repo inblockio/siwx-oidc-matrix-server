@@ -1,6 +1,7 @@
-# The tests of the Synapse modules in synapse-modules/ (inblock_directory,
-# docs/directory-search.md; inblock_agent_marker, docs/agent-marker.md), in Synapse's own
-# test framework, at the Synapse tag dockerfiles/Dockerfile pins. The agent marker's tests run
+# The tests of the Synapse modules of the image (inblock_directory, taken from
+# inblockio/siwx-oidc at the commit dockerfiles/Dockerfile pins; inblock_agent_marker,
+# docs/agent-marker.md), in Synapse's own test framework, at the Synapse tag
+# dockerfiles/Dockerfile pins. The agent marker's tests run
 # a second time on Postgres (prod's database), against a service container.
 #
 # WHY. The module calls Synapse internals, three of them looked up per request
